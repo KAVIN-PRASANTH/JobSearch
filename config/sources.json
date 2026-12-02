@@ -1,0 +1,204 @@
+{
+  "ats": {
+    "enabled": true,
+    "platforms": [
+      "greenhouse",
+      "lever",
+      "ashby",
+      "smartrecruiters",
+      "rippling",
+      "recruitee",
+      "workable",
+      "workday",
+      "zohorecruit",
+      "pyjamahr",
+      "darwinbox",
+      "custom"
+    ],
+    "requests_per_second_per_domain": 3.5,
+    "max_concurrent_requests": 20,
+    "save_raw_payloads": false,
+    "smartrecruiters_fetch_details": true,
+    "smartrecruiters_detail_locations": [
+      "bengaluru",
+      "bangalore",
+      "chennai",
+      "coimbatore",
+      "india"
+    ]
+  },
+  "jobspy": {
+    "enabled": true,
+    "sites": [
+      "indeed",
+      "linkedin",
+      "naukri",
+      "glassdoor"
+    ],
+    "search_queries": [
+      "AI Engineer",
+      "Applied AI Engineer",
+      "LLM Engineer",
+      "Generative AI Engineer",
+      "GenAI Engineer",
+      "Agentic AI Engineer",
+      "AI Product Engineer",
+      "Full Stack AI Engineer",
+      "ML Engineer",
+      "Machine Learning Engineer",
+      "LLM Evaluation Engineer",
+      "AI Developer",
+      "Python Engineer",
+      "Python Developer",
+      "Backend Engineer",
+      "Backend Developer"
+    ],
+    "secondary_search_queries": [
+      "Software Engineer",
+      "Software Developer",
+      "Associate Software Engineer",
+      "SDE I",
+      "Product Engineer",
+      "Automation Engineer",
+      "Graduate Engineer Trainee"
+    ],
+    "boolean_query_groups": [
+      "(\"Applied AI Engineer\" OR \"LLM Engineer\" OR \"Generative AI Engineer\" OR \"Agentic AI Engineer\")",
+      "(\"AI Product Engineer\" OR \"ML Engineer\" OR \"LLM Evaluation Engineer\" OR \"AI Engineer\")",
+      "(\"GenAI Engineer\" OR \"Full Stack AI Engineer\" OR \"AI Developer\" OR \"Machine Learning Engineer\")",
+      "(\"Python Engineer\" OR \"Python Developer\" OR \"Backend Engineer\" OR \"Backend Developer\")"
+    ],
+    "secondary_boolean_query_groups": [
+      "(\"Software Engineer\" OR \"Software Developer\" OR \"Associate Software Engineer\" OR \"SDE I\")",
+      "(\"Product Engineer\" OR \"Automation Engineer\" OR \"Graduate Engineer Trainee\")"
+    ],
+    "boolean_supported_sites": [
+      "indeed",
+      "glassdoor",
+      "linkedin"
+    ],
+    "locations": [
+      "Bengaluru, Karnataka",
+      "Chennai, Tamil Nadu",
+      "Coimbatore, Tamil Nadu",
+      "India"
+    ],
+    "include_remote_india_search": true,
+    "remote_query_limit": 10,
+    "country_indeed": "India",
+    "results_wanted": 35,
+    "results_wanted_per_site": {
+      "indeed": 40,
+      "glassdoor": 35,
+      "naukri": 40,
+      "linkedin": 25
+    },
+    "max_pages_per_query": 2,
+    "max_pages_per_site": {
+      "indeed": 3,
+      "glassdoor": 2,
+      "naukri": 1,
+      "linkedin": 1
+    },
+    "site_timeout_seconds": 180,
+    "site_timeout_seconds_per_site": {
+      "indeed": 240,
+      "glassdoor": 240,
+      "naukri": 240,
+      "linkedin": 150
+    },
+    "max_queries_per_cycle_per_site": {
+      "indeed": 30,
+      "glassdoor": 30,
+      "naukri": 8,
+      "linkedin": 3
+    },
+    "inter_query_delay_seconds_per_site": {
+      "indeed": 0.6,
+      "glassdoor": 0.6,
+      "naukri": 2.5,
+      "linkedin": 6.0
+    },
+    "linkedin_detail_max_fetches": 25,
+    "hours_old": 24,
+    "recovery_hours_old": 36,
+    "job_type": "fulltime",
+    "is_remote": false,
+    "fetch_description": true,
+    "max_workers": 4,
+    "run_secondary_queries": true
+  },
+  "aggregators": {
+    "enabled": true,
+    "remoteok_enabled": true,
+    "jobicy_enabled": true,
+    "remotive_enabled": true,
+    "himalayas_enabled": true,
+    "weworkremotely_enabled": true,
+    "hasjob_enabled": true,
+    "hn_hiring_enabled": true,
+    "python_org_enabled": true,
+    "unstop_enabled": true,
+    "hackerearth_enabled": true,
+    "hackerrank_enabled": true,
+    "telegram_channels_enabled": true,
+    "telegram_channels": [
+      "jobs_and_internships_updates",
+      "fresheroffcampus"
+    ],
+    "adzuna_enabled": true,
+    "jooble_enabled": true,
+    "search_queries": [
+      "AI Engineer",
+      "GenAI Engineer",
+      "Python Developer",
+      "Backend Developer",
+      "Software Engineer"
+    ],
+    "adzuna_country": "in",
+    "jooble_location": "Bengaluru"
+  },
+  "email_alerts": {
+    "enabled": false,
+    "max_emails_per_run": 30,
+    "unread_only": false,
+    "allowed_senders": [
+      "linkedin.com",
+      "naukri.com",
+      "wellfound.com",
+      "angel.co",
+      "foundit.in",
+      "monsterindia.com",
+      "cutshort.io"
+    ]
+  },
+  "scheduler": {
+    "high_priority_interval_seconds": 300,
+    "standard_interval_seconds": 900,
+    "email_alerts_interval_seconds": 300,
+    "portals_interval_seconds": 1800,
+    "discovery_interval_seconds": 86400,
+    "closed_check_interval_seconds": 86400,
+    "backup_interval_seconds": 86400,
+    "adaptive_scheduling": true,
+    "min_adaptive_interval_seconds": 180,
+    "max_adaptive_interval_seconds": 2700
+  },
+  "discovery": {
+    "enabled": true,
+    "use_yc_oss_directory": true,
+    "seed_urls": [
+      "https://www.browserstack.com",
+      "https://www.chargebee.com",
+      "https://www.postman.com",
+      "https://hasura.io",
+      "https://sprinto.com"
+    ],
+    "max_companies_per_run": 250
+  },
+  "whatsapp": {
+    "enabled": true,
+    "include_daily_summary": true,
+    "max_instant_alerts_per_cycle": 10
+  }
+}
