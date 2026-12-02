@@ -1652,3 +1652,248 @@ async def test_strict_experience_and_abroad_region_tabs(tmp_path: Path) -> None:
     ).json()
     assert [row["job_id"] for row in both_days_resp["items"]] == [ok_india_job.job_id, yesterday_ind.job_id]
 
+
+@pytest.mark.asyncio
+async def test_tn_bengaluru_global_remote_etag_streaming_and_collectors(
+    tmp_path: Path,
+) -> None:
+    """Verify TN+BLR (no Hyderabad), ETag 304, Dover/Teamtailor/WorkingNomads, worldwide JobSpy, fast scheduler & SSE events."""
+    from collectors.aggregators import WorkingNomadsCollector
+    from collectors.ats import DoverCollector, TeamtailorCollector
+    from discovery.ats_detector import ATSDetector
+
+    now_ts = datetime.now(timezone.utc)
+    norm = JobNormalizer()
+
+    # 1. All Tamil Nadu cities + Bengaluru pass; Hyderabad excluded
+    tn_prefs = SearchPreferences(
+        experience_min_years=0,
+        experience_max_years=2.5,
+        primary_locations=["Bengaluru", "Bangalore", "Chennai", "Coimbatore", "Madurai", "Trichy", "Hosur", "Salem"],
+        additional_locations=["Tamil Nadu", "TN, India", "Remote India"],
+        target_roles=["AI Engineer", "Software Engineer"],
+        enforce_freshness=False,
+    )
+    rf_tn = RuleFilter(tn_prefs, region="india")
+    madurai_job = norm.normalize(
+        RawJob(
+            source="linkedin",
+            external_id="tn-madurai",
+            title="AI Engineer",
+            company="MaduraiTech",
+            location="Madurai, Tamil Nadu, India",
+            job_url="https://example.com/madurai",
+            posted_at=now_ts,
+        )
+    )
+    blr_job = norm.normalize(
+        RawJob(
+            source="ashby",
+            external_id="ka-blr",
+            title="AI Engineer",
+            company="BLRLabs",
+            location="Bengaluru, Karnataka, India",
+            job_url="https://example.com/blr",
+            posted_at=now_ts,
+        )
+    )
+    hyd_job = norm.normalize(
+        RawJob(
+            source="linkedin",
+            external_id="ts-hyd",
+            title="AI Engineer",
+            company="HydCorp",
+            location="Hyderabad, Telangana, India",
+            job_url="https://example.com/hyd",
+            posted_at=now_ts,
+        )
+    )
+    assert rf_tn.evaluate(madurai_job).passed is True
+    assert rf_tn.evaluate(blr_job).passed is True
+    assert rf_tn.evaluate(hyd_job).rejected_by == "location"
+
+    # 2. HTTP 304 ETag short-circuit on GreenhouseCollector
+    def etag_handler(req: httpx.Request) -> httpx.Response:
+        if req.headers.get("If-None-Match") == '"v2"':
+            return httpx.Response(304, headers={"ETag": '"v2"'})
+        return httpx.Response(200, json={"jobs": []}, headers={"ETag": '"v2"'})
+
+    gh_company = CompanyConfig(company="ETagCo", ats="greenhouse", board_token="etagco")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(etag_handler)) as client:
+        first_out = await GreenhouseCollector().collect(gh_company, client)
+        second_out = await GreenhouseCollector().collect(
+            gh_company, client, etag=first_out.etag
+        )
+    assert first_out.ok and first_out.etag == '"v2"' and not first_out.not_modified
+    assert second_out.ok and second_out.not_modified is True and second_out.jobs == []
+
+    # 3. Dover, Teamtailor, WorkingNomads & ATSDetector
+    detector = ATSDetector()
+    dover_det = await detector.detect("https://app.dover.com/apply/demo-ai/123")
+    tt_det = await detector.detect("https://demo-euro.teamtailor.com/jobs")
+    assert dover_det and dover_det.ats == "dover" and dover_det.board_token == "demo-ai"
+    assert tt_det and tt_det.ats == "teamtailor" and tt_det.board_token == "demo-euro"
+
+    def multi_handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if "app.dover.com/api/v1/careers-page/demo-ai/jobs" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "dv-1",
+                            "title": "Applied AI Engineer",
+                            "locations": [{"name": "Remote, Worldwide"}],
+                            "is_remote": True,
+                            "description": "Python FastAPI LLM RAG",
+                        }
+                    ]
+                },
+            )
+        if "teamtailor.com/jobs.rss" in url:
+            return httpx.Response(
+                200,
+                text="""<rss version="2.0" xmlns:tt="https://teamtailor.com/locations"><channel><item>
+                <title>AI Engineer</title>
+                <link>https://demo-euro.teamtailor.com/jobs/1</link>
+                <guid>tt-1</guid>
+                <tt:remotestatus>fully_remote</tt:remotestatus>
+                <description>Build LLM systems in Python.</description>
+                </item></channel></rss>""",
+            )
+        if "workingnomads.com/api/exposed_jobs" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "url": "https://www.workingnomads.com/jobs/ai-1",
+                        "title": "GenAI Python Engineer",
+                        "company_name": "NomadAI",
+                        "location": "Anywhere",
+                        "category_name": "Development",
+                        "tags": "python,llm,fastapi",
+                        "description": "1-3 years experience in Python & LLMs.",
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(multi_handler)) as client:
+        dv_out = await DoverCollector().collect(
+            CompanyConfig(company="DoverDemo", ats="dover", board_token="demo-ai"),
+            client,
+        )
+        tt_out = await TeamtailorCollector().collect(
+            CompanyConfig(company="TTDemo", ats="teamtailor", board_token="demo-euro"),
+            client,
+        )
+        wn_out = await WorkingNomadsCollector().collect(client)
+
+    assert dv_out.ok and len(dv_out.jobs) == 1 and dv_out.jobs[0].work_mode == "Remote"
+    assert tt_out.ok and len(tt_out.jobs) == 1 and tt_out.jobs[0].work_mode == "Remote"
+    assert wn_out.ok and len(wn_out.jobs) == 1 and wn_out.jobs[0].location == "Anywhere"
+
+    # 4. Worldwide JobSpy search plan + country_indeed resolver
+    js_col = JobSpyCollector()
+    js_cfg = JobSpySourceSettings(
+        boolean_query_groups=['("AI Engineer")'],
+        boolean_supported_sites=["indeed"],
+        locations=["Chennai, Tamil Nadu"],
+        include_remote_india_search=True,
+        remote_query_limit=1,
+        include_global_remote_search=True,
+        global_remote_locations=["United States", "Germany"],
+        global_remote_query_limit=1,
+    )
+    plan = js_col._build_search_plan("indeed", js_cfg, None)
+    assert ('("AI Engineer")', "United States", True) in plan
+    assert ('("AI Engineer")', "Germany", True) in plan
+    assert js_col._resolve_country_indeed("United States", "India") == "USA"
+    assert js_col._resolve_country_indeed("United Kingdom", "India") == "UK"
+    assert js_col._resolve_country_indeed("Madurai, Tamil Nadu", "India") == "India"
+
+    # 5. Fast scheduler job + Global Remote priority promotion + SSE event hub
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "preferences.json").write_text(
+        json.dumps(tn_prefs.model_dump(mode="json")), encoding="utf-8"
+    )
+    (config_dir / "companies.json").write_text(
+        json.dumps(
+            [
+                {
+                    "company": "GlobalRemoteCo",
+                    "ats": "greenhouse",
+                    "board_token": "grc",
+                    "priority": "medium",
+                    "enabled": True,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (config_dir / "sources.json").write_text("{}", encoding="utf-8")
+
+    settings = Settings(
+        base_dir=tmp_path,
+        config_dir=config_dir,
+        data_dir=tmp_path / "data",
+        raw_data_dir=tmp_path / "data" / "raw",
+        logs_dir=tmp_path / "logs",
+        backups_dir=tmp_path / "backups",
+        resumes_dir=tmp_path / "resumes",
+        companies_file=config_dir / "companies.json",
+        preferences_file=config_dir / "preferences.json",
+        sources_file=config_dir / "sources.json",
+        jobs_file=tmp_path / "data" / "jobs.jsonl",
+        relevant_jobs_file=tmp_path / "data" / "relevant_jobs.jsonl",
+        undated_new_jobs_file=tmp_path / "data" / "undated_new_jobs.jsonl",
+        abroad_jobs_file=tmp_path / "data" / "abroad_jobs.jsonl",
+        evaluations_file=tmp_path / "data" / "evaluations.jsonl",
+        applications_file=tmp_path / "data" / "applications.jsonl",
+        notifications_file=tmp_path / "data" / "notifications.jsonl",
+        pending_ai_file=tmp_path / "data" / "pending_ai.jsonl",
+        seen_jobs_file=tmp_path / "data" / "seen_jobs.json",
+        source_state_file=tmp_path / "data" / "source_state.json",
+        failed_jobs_file=tmp_path / "data" / "failed_jobs.jsonl",
+        search_metrics_file=tmp_path / "data" / "search_metrics.json",
+        search_runs_file=tmp_path / "data" / "search_runs.jsonl",
+        ai_requirements_file=tmp_path / "data" / "ai_engineer_requirements.json",
+    )
+    settings.ensure_directories()
+    engine = JobHunterEngine(settings)
+    await engine.repository.append_jobs(
+        [
+            JobRecord(
+                job_id="grc-1",
+                external_id="1",
+                title="AI Engineer",
+                company="GlobalRemoteCo",
+                location="Remote, Global",
+                work_mode="Remote",
+                source="greenhouse",
+                job_url="https://boards.greenhouse.io/grc/jobs/1",
+                first_seen_at=now_ts,
+                last_seen_at=now_ts,
+            )
+        ]
+    )
+    reb = await engine.rebalance_company_priorities()
+    assert reb["promoted"] == 1
+
+    scheduler = JobHunterScheduler(engine)
+    scheduler.start(run_immediately=False)
+    try:
+        sched_ids = {j["id"] for j in scheduler.get_jobs_summary()}
+        assert "fast_remote_feeds" in sched_ids
+    finally:
+        scheduler.stop()
+
+    q = engine.subscribe_events()
+    engine.publish_event({"type": "new_job", "job_id": "grc-1"})
+    delivered = await asyncio.wait_for(q.get(), timeout=1.0)
+    assert delivered["job_id"] == "grc-1"
+    engine.unsubscribe_events(q)
+
+

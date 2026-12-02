@@ -340,7 +340,21 @@ async def fetch_yc_oss_hiring_seeds(client: httpx.AsyncClient) -> list[CompanySe
         one_liner = str(row.get("one_liner") or "").lower()
         blob = f"{regions} {all_locations} {tags} {one_liner}"
 
-        if any(loc in blob for loc in ("india", "bengaluru", "bangalore", "chennai", "coimbatore")):
+        if any(
+            loc in blob
+            for loc in (
+                "tamil nadu",
+                "chennai",
+                "coimbatore",
+                "madurai",
+                "trichy",
+                "hosur",
+                "salem",
+                "bengaluru",
+                "bangalore",
+                "india",
+            )
+        ):
             india_seeds.append(CompanySeed(name=name, website=website, priority="high"))
         elif any(
             kw in blob

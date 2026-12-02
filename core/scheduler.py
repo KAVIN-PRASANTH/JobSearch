@@ -35,6 +35,7 @@ class JobHunterScheduler:
             "ats_high_priority": sched.high_priority_interval_seconds,
             "ats_standard_priority": sched.standard_interval_seconds,
             "ats_low_priority": 3600,
+            "fast_remote_feeds": sched.fast_feeds_interval_seconds,
             "portals_aggregators": sched.portals_interval_seconds,
         }
         self._current_intervals = dict(self._base_intervals)
@@ -60,6 +61,14 @@ class JobHunterScheduler:
             "interval",
             seconds=3600,
             id="ats_low_priority",
+            replace_existing=True,
+            max_instances=1,
+        )
+        self.scheduler.add_job(
+            self._run_fast_remote_feeds,
+            "interval",
+            seconds=sched.fast_feeds_interval_seconds,
+            id="fast_remote_feeds",
             replace_existing=True,
             max_instances=1,
         )
@@ -259,6 +268,19 @@ class JobHunterScheduler:
         )
         self._adapt_interval("ats_low_priority", stats)
 
+    async def _run_fast_remote_feeds(self) -> None:
+        if self.engine.paused:
+            return
+        stats = await self._run_guarded(
+            "fast_remote_feeds",
+            lambda: self.engine.run_cycle(
+                include_ats=False,
+                include_portals=False,
+                include_aggregators=True,
+            ),
+        )
+        self._adapt_interval("fast_remote_feeds", stats)
+
     async def _run_portals_and_aggregators(self) -> None:
         if self.engine.paused:
             return
@@ -267,7 +289,7 @@ class JobHunterScheduler:
             lambda: self.engine.run_cycle(
                 include_ats=False,
                 include_portals=True,
-                include_aggregators=True,
+                include_aggregators=False,
             ),
         )
         self._adapt_interval("portals_aggregators", stats)

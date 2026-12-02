@@ -25,6 +25,9 @@ class CollectionOutcome:
     http_requests: int = 1
     duration_seconds: float = 0.0
     query_stats: list[dict[str, Any]] = field(default_factory=list)
+    not_modified: bool = False
+    etag: str | None = None
+    last_modified: str | None = None
 
     @property
     def ok(self) -> bool:

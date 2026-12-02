@@ -10,7 +10,7 @@ import httpx
 
 from collectors.base import BaseCollector, CollectionOutcome
 from core.rate_limiter import DomainRateLimiter
-from core.retry_handler import fetch_json_with_retry
+from core.retry_handler import fetch_json_conditional
 from models.company import CompanyConfig
 from models.job import RawJob
 
@@ -29,22 +29,39 @@ class LeverCollector(BaseCollector):
         company: CompanyConfig,
         client: httpx.AsyncClient,
         rate_limiter: DomainRateLimiter | None = None,
+        *,
+        etag: str | None = None,
+        last_modified: str | None = None,
     ) -> CollectionOutcome:
         url = self.BASE_URL.format(board_token=company.board_token)
         source_key = f"{self.source_name}:{company.board_token}"
         try:
-            payload = await fetch_json_with_retry(
+            payload, not_modified, new_etag, new_lm = await fetch_json_conditional(
                 client,
                 url,
                 rate_limiter=rate_limiter,
                 params={"mode": "json"},
+                etag=etag,
+                last_modified=last_modified,
             )
+            if not_modified:
+                return CollectionOutcome(
+                    source_key=source_key,
+                    source_name=self.source_name,
+                    target_name=company.company,
+                    jobs=[],
+                    not_modified=True,
+                    etag=new_etag,
+                    last_modified=new_lm,
+                )
             jobs = self._parse_payload(payload, company)
             return CollectionOutcome(
                 source_key=source_key,
                 source_name=self.source_name,
                 target_name=company.company,
                 jobs=jobs,
+                etag=new_etag,
+                last_modified=new_lm,
             )
         except Exception as exc:
             logger.warning(

@@ -107,6 +107,20 @@ _PATTERNS: list[tuple[ATSPlatform, re.Pattern[str]]] = [
             re.IGNORECASE,
         ),
     ),
+    (
+        "dover",
+        re.compile(
+            r"https?://app\.dover\.(?:com|io)/(?:apply|jobs|api/v1/careers-page)/([a-zA-Z0-9_-]+)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "teamtailor",
+        re.compile(
+            r"https?://([a-zA-Z0-9_-]+)\.teamtailor\.com",
+            re.IGNORECASE,
+        ),
+    ),
 ]
 
 _INVALID_TOKENS = {

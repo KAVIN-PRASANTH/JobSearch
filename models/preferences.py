@@ -69,6 +69,8 @@ class ATSSourceSettings(BaseModel):
             "recruitee",
             "workable",
             "workday",
+            "dover",
+            "teamtailor",
             "custom",
         ]
     )
@@ -98,6 +100,19 @@ class JobSpySourceSettings(BaseModel):
     locations: list[str] = Field(default_factory=list)
     include_remote_india_search: bool = True
     remote_query_limit: int = 2
+    include_global_remote_search: bool = False
+    global_remote_locations: list[str] = Field(
+        default_factory=lambda: [
+            "United States",
+            "United Kingdom",
+            "Canada",
+            "Germany",
+            "Netherlands",
+            "Singapore",
+            "Australia",
+        ]
+    )
+    global_remote_query_limit: int = 3
     country_indeed: str = "India"
     results_wanted: int = 30
     results_wanted_per_site: dict[str, int] = Field(
@@ -133,6 +148,7 @@ class AggregatorsSourceSettings(BaseModel):
     remotive_enabled: bool = True
     himalayas_enabled: bool = True
     weworkremotely_enabled: bool = True
+    workingnomads_enabled: bool = True
     hasjob_enabled: bool = True
     hn_hiring_enabled: bool = True
     python_org_enabled: bool = True
@@ -152,6 +168,7 @@ class AggregatorsSourceSettings(BaseModel):
         default_factory=lambda: ["AI Engineer", "Python Developer", "GenAI Engineer"]
     )
     adzuna_country: str = "in"
+    adzuna_countries: list[str] = Field(default_factory=list)
     jooble_location: str = "Bengaluru"
 
 
@@ -179,6 +196,7 @@ class SchedulerSettings(BaseModel):
 
     high_priority_interval_seconds: int = 300
     standard_interval_seconds: int = 900
+    fast_feeds_interval_seconds: int = 180
     email_alerts_interval_seconds: int = 300
     portals_interval_seconds: int = 1800
     discovery_interval_seconds: int = 86400

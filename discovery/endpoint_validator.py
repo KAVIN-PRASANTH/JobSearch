@@ -20,13 +20,13 @@ _INDIA_OR_GLOBAL_REMOTE_HINTS = (
     "bangalore",
     "chennai",
     "coimbatore",
-    "hyderabad",
-    "pune",
-    "mumbai",
-    "ncr",
-    "gurgaon",
-    "gurugram",
-    "noida",
+    "madurai",
+    "trichy",
+    "tiruchirappalli",
+    "salem",
+    "hosur",
+    "vellore",
+    "tamil nadu",
     "anywhere",
     "worldwide",
     "global",
@@ -142,6 +142,29 @@ class EndpointValidator:
                 if isinstance(data, list):
                     count = len(data)
                     has_target_presence = _has_india_or_remote_presence(data)
+                    valid = True
+            elif ats == "dover":
+                resp = await client.get(
+                    f"https://app.dover.com/api/v1/careers-page/{token}/jobs"
+                )
+                data = resp.json() if resp.status_code == 200 else None
+                items = (
+                    data
+                    if isinstance(data, list)
+                    else (data.get("results") or data.get("jobs") or [])
+                    if isinstance(data, dict)
+                    else []
+                )
+                if items or resp.status_code == 200:
+                    count = len(items)
+                    has_target_presence = _has_india_or_remote_presence(items)
+                    valid = True
+            elif ats == "teamtailor":
+                resp = await client.get(f"https://{token}.teamtailor.com/jobs.rss")
+                if resp.status_code == 200 and "<item>" in resp.text.lower():
+                    count = resp.text.lower().count("<item>")
+                    low_rss = resp.text.lower()
+                    has_target_presence = any(h in low_rss for h in _INDIA_OR_GLOBAL_REMOTE_HINTS)
                     valid = True
             elif ats == "workday":
                 subdomain = candidate.workday_subdomain or "wd5"

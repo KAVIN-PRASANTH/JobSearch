@@ -31,15 +31,18 @@ from collectors.aggregators import (
     RemotiveCollector,
     UnstopCollector,
     WeWorkRemotelyCollector,
+    WorkingNomadsCollector,
 )
 from collectors.ats import (
     AshbyCollector,
+    DoverCollector,
     GreenhouseCollector,
     LeverCollector,
     PortalATSCollector,
     RecruiteeCollector,
     RipplingCollector,
     SmartRecruitersCollector,
+    TeamtailorCollector,
     WorkableCollector,
     WorkdayCollector,
 )
@@ -120,6 +123,8 @@ def build_ats_collectors(sources: SourcesConfig) -> dict[str, BaseCollector]:
         "zohorecruit": PortalATSCollector("zohorecruit"),
         "pyjamahr": PortalATSCollector("pyjamahr"),
         "darwinbox": PortalATSCollector("darwinbox"),
+        "dover": DoverCollector(),
+        "teamtailor": TeamtailorCollector(),
         "custom": HTMLCareerScraper(),
     }
 
@@ -207,6 +212,30 @@ class JobHunterEngine:
         )
         self._paused = False
         self._cycle_lock = asyncio.Lock()
+        self._event_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+
+    def subscribe_events(self) -> asyncio.Queue[dict[str, Any]]:
+        """Register a listener queue for real-time new-job SSE events."""
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
+        self._event_subscribers.add(queue)
+        return queue
+
+    def unsubscribe_events(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        """Remove a closed SSE subscriber queue."""
+        self._event_subscribers.discard(queue)
+
+    def publish_event(self, payload: dict[str, Any]) -> None:
+        """Broadcast an event non-blockingly to connected dashboard listeners."""
+        for queue in list(self._event_subscribers):
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                queue.put_nowait(payload)
+            except asyncio.QueueFull:
+                pass
 
     @staticmethod
     def _in_rate_limit_cooldown(
@@ -428,6 +457,56 @@ class JobHunterEngine:
                 }
             )
 
+            existing_evals = (
+                self.repository.load_evaluations() if (run_ai and not dry_run) else {}
+            )
+            streamed_evals: dict[str, EvaluatedJobRecord] = {}
+            streamed_failed_jobs: list[JobRecord] = []
+            stream_ai_sem = asyncio.Semaphore(4)
+            streaming_tasks: list[asyncio.Task[Any]] = []
+            stream_profile = (
+                candidate_profile
+                if (run_ai and not dry_run and self.nvidia_client.is_configured)
+                else None
+            )
+
+            async def _stream_evaluate_one(
+                job: JobRecord, item_region: str, prof: CandidateProfile
+            ) -> None:
+                async with stream_ai_sem:
+                    try:
+                        ev = await self.job_matcher.evaluate_job(
+                            job=job,
+                            profile=prof,
+                            preferences=preferences,
+                            region="abroad" if item_region == "abroad" else "india",
+                        )
+                        await self.repository.append_evaluations([ev])
+                        streamed_evals[job.job_id] = ev
+                        if (
+                            ev.evaluation.eligible
+                            and ev.evaluation.experience_match
+                            and ev.evaluation.recommendation != "SKIP"
+                        ):
+                            self.publish_event(
+                                {
+                                    "type": "new_job",
+                                    "region": item_region,
+                                    "job_id": job.job_id,
+                                    "title": job.title,
+                                    "company": job.company,
+                                    "score": ev.evaluation.match_score,
+                                }
+                            )
+                    except Exception as exc:
+                        logger.warning(
+                            "Streaming AI eval failed for %s (%s); queueing retry: %s",
+                            job.title,
+                            job.company,
+                            exc,
+                        )
+                        streamed_failed_jobs.append(job)
+
             async def _process_outcome(outcome: CollectionOutcome) -> None:
                 nonlocal raw_collected, duplicates_skipped, official_upgrades
                 nonlocal succeeded_targets, failed_targets, total_http_requests
@@ -479,8 +558,10 @@ class JobHunterEngine:
                     outcome.source_key,
                     timestamp=now,
                     jobs_fetched=len(outcome.jobs),
+                    etag=outcome.etag,
+                    last_modified=outcome.last_modified,
                 )
-                if not outcome.jobs:
+                if outcome.not_modified or not outcome.jobs:
                     return
 
                 normalized_batch = [
@@ -495,6 +576,10 @@ class JobHunterEngine:
                 sstat["raw_jobs"] += len(normalized_batch)
                 sstat["new_unique"] += len(dedup_res.new_jobs)
                 sstat["duplicates_skipped"] += dedup_res.duplicates_skipped
+
+                batch_rel: list[RelevantJobRecord] = []
+                batch_undated: list[RelevantJobRecord] = []
+                batch_abroad: list[RelevantJobRecord] = []
 
                 for job in dedup_res.new_jobs:
                     if job.search_query:
@@ -512,13 +597,13 @@ class JobHunterEngine:
 
                     decision = rule_filter.evaluate(job, reference_time=cycle_started)
                     if decision.passed:
-                        relevant_records.append(
-                            RelevantJobRecord(
-                                job=job,
-                                matched_reasons=decision.reasons,
-                                warnings=decision.warnings,
-                            )
+                        rec = RelevantJobRecord(
+                            job=job,
+                            matched_reasons=decision.reasons,
+                            warnings=decision.warnings,
                         )
+                        relevant_records.append(rec)
+                        batch_rel.append(rec)
                         sstat["eligible_jobs"] += 1
                         if job.search_query:
                             cycle_query_stats[job.search_query]["eligible_jobs"] += 1
@@ -528,17 +613,17 @@ class JobHunterEngine:
                         and job.date_confidence == "baseline_new_id"
                         and job.source.lower() in _CAREER_PAGE_SOURCES
                     ):
-                        undated_new_records.append(
-                            RelevantJobRecord(
-                                job=job,
-                                matched_reasons=decision.reasons
-                                or ["Passed role, location & experience criteria"],
-                                warnings=[
-                                    *decision.warnings,
-                                    "Undated ATS · Newly discovered ID after baseline",
-                                ],
-                            )
+                        rec = RelevantJobRecord(
+                            job=job,
+                            matched_reasons=decision.reasons
+                            or ["Passed role, location & experience criteria"],
+                            warnings=[
+                                *decision.warnings,
+                                "Undated ATS · Newly discovered ID after baseline",
+                            ],
                         )
+                        undated_new_records.append(rec)
+                        batch_undated.append(rec)
                         rejection_counts["undated_baseline_new"] += 1
                     elif decision.rejected_by:
                         rejection_counts[decision.rejected_by] += 1
@@ -547,12 +632,46 @@ class JobHunterEngine:
                                 job, reference_time=cycle_started
                             )
                             if abroad_dec.passed:
-                                abroad_records.append(
-                                    RelevantJobRecord(
-                                        job=job,
-                                        matched_reasons=abroad_dec.reasons,
-                                        warnings=abroad_dec.warnings,
-                                    )
+                                rec = RelevantJobRecord(
+                                    job=job,
+                                    matched_reasons=abroad_dec.reasons,
+                                    warnings=abroad_dec.warnings,
+                                )
+                                abroad_records.append(rec)
+                                batch_abroad.append(rec)
+
+                if not dry_run and dedup_res.new_jobs:
+                    await self.repository.append_jobs(dedup_res.new_jobs)
+                    if batch_rel:
+                        await self.repository.append_relevant_jobs(batch_rel)
+                    if batch_undated:
+                        await self.repository.append_undated_new_jobs(batch_undated)
+                    if batch_abroad:
+                        await self.repository.append_abroad_jobs(batch_abroad)
+
+                    if stream_profile is not None:
+                        for r in [*batch_rel, *batch_undated]:
+                            if r.job.job_id not in existing_evals and r.job.job_id not in streamed_evals:
+                                streaming_tasks.append(
+                                    asyncio.create_task(_stream_evaluate_one(r.job, "india", stream_profile))
+                                )
+                        for r in batch_abroad[:25]:
+                            if r.job.job_id not in existing_evals and r.job.job_id not in streamed_evals:
+                                streaming_tasks.append(
+                                    asyncio.create_task(_stream_evaluate_one(r.job, "abroad", stream_profile))
+                                )
+                    elif batch_rel or batch_undated or batch_abroad:
+                        for region_name, grp in (("india", [*batch_rel, *batch_undated]), ("abroad", batch_abroad)):
+                            for r in grp:
+                                self.publish_event(
+                                    {
+                                        "type": "new_job",
+                                        "region": region_name,
+                                        "job_id": r.job.job_id,
+                                        "title": r.job.title,
+                                        "company": r.job.company,
+                                        "score": None,
+                                    }
                                 )
 
             async with httpx.AsyncClient(
@@ -600,6 +719,19 @@ class JobHunterEngine:
                                         client,
                                         rate_limiter,
                                         known_external_ids=known_ids,
+                                    )
+                                )
+                            elif isinstance(
+                                collector,
+                                (GreenhouseCollector, LeverCollector, AshbyCollector, DoverCollector),
+                            ):
+                                collection_tasks.append(
+                                    collector.collect(
+                                        company,
+                                        client,
+                                        rate_limiter,
+                                        etag=(comp_state or {}).get("etag"),
+                                        last_modified=(comp_state or {}).get("last_modified"),
                                     )
                                 )
                             else:
@@ -700,6 +832,10 @@ class JobHunterEngine:
                         collection_tasks.append(
                             WeWorkRemotelyCollector().collect(client, rate_limiter)
                         )
+                    if getattr(agg, "workingnomads_enabled", True):
+                        collection_tasks.append(
+                            WorkingNomadsCollector().collect(client, rate_limiter)
+                        )
                     if agg.hasjob_enabled:
                         collection_tasks.append(
                             HasJobCollector().collect(client, rate_limiter)
@@ -736,14 +872,16 @@ class JobHunterEngine:
                             self.settings.adzuna_app_id, self.settings.adzuna_app_key
                         )
                         if adzuna.is_configured:
-                            collection_tasks.append(
-                                adzuna.collect(
-                                    client,
-                                    queries=agg.search_queries,
-                                    country=agg.adzuna_country,
-                                    rate_limiter=rate_limiter,
+                            adzuna_countries = getattr(agg, "adzuna_countries", None) or [agg.adzuna_country]
+                            for ctry in adzuna_countries:
+                                collection_tasks.append(
+                                    adzuna.collect(
+                                        client,
+                                        queries=agg.search_queries,
+                                        country=ctry,
+                                        rate_limiter=rate_limiter,
+                                    )
                                 )
-                            )
                     if agg.jooble_enabled:
                         jooble = JoobleCollector(self.settings.jooble_api_key)
                         if jooble.is_configured:
@@ -794,17 +932,22 @@ class JobHunterEngine:
                     else:
                         await _process_outcome(res)
 
-            # 4. NVIDIA AI Evaluation (India + Abroad relevant jobs + pending_ai retries).
-            evaluated_records: list[EvaluatedJobRecord] = []
-            ai_failed_jobs: list[JobRecord] = []
+                if streaming_tasks:
+                    await asyncio.gather(*streaming_tasks, return_exceptions=True)
+
+            # 4. NVIDIA AI Evaluation (pending_ai retries + un-evaluated catch-up).
+            evaluated_records: list[EvaluatedJobRecord] = list(streamed_evals.values())
+            ai_failed_jobs: list[JobRecord] = list(streamed_failed_jobs)
             if run_ai and not dry_run:
                 profile = candidate_profile or await self.ensure_candidate_profile()
                 if profile is not None:
-                    existing_evals = self.repository.load_evaluations()
+                    already_done = set(existing_evals.keys()) | set(streamed_evals.keys())
                     pending_ai = self.repository.load_pending_ai()
                     india_jobs_map: dict[str, JobRecord] = {}
                     abroad_jobs_map: dict[str, JobRecord] = {}
                     for j in pending_ai:
+                        if j.job_id in already_done:
+                            continue
                         if not effective_strict or rule_filter.evaluate(
                             j, reference_time=cycle_started
                         ).passed:
@@ -814,7 +957,7 @@ class JobHunterEngine:
                         ).passed:
                             abroad_jobs_map[j.job_id] = j
                     for existing_rel in self.repository.load_relevant_jobs():
-                        if existing_rel.job.job_id not in existing_evals:
+                        if existing_rel.job.job_id not in already_done:
                             if not effective_strict or rule_filter.evaluate(
                                 existing_rel.job, reference_time=cycle_started
                             ).passed:
@@ -822,7 +965,7 @@ class JobHunterEngine:
                                     existing_rel.job
                                 )
                     for existing_abroad in self.repository.load_abroad_jobs():
-                        if existing_abroad.job.job_id not in existing_evals:
+                        if existing_abroad.job.job_id not in already_done:
                             if not effective_strict or abroad_filter.evaluate(
                                 existing_abroad.job, reference_time=cycle_started
                             ).passed:
@@ -830,27 +973,31 @@ class JobHunterEngine:
                                     existing_abroad.job
                                 )
                     for rec in relevant_records:
-                        india_jobs_map[rec.job.job_id] = rec.job
+                        if rec.job.job_id not in already_done:
+                            india_jobs_map[rec.job.job_id] = rec.job
                     for rec in undated_new_records:
-                        india_jobs_map[rec.job.job_id] = rec.job
+                        if rec.job.job_id not in already_done:
+                            india_jobs_map[rec.job.job_id] = rec.job
                     abroad_overflow: list[JobRecord] = []
                     for idx, rec in enumerate(abroad_records):
-                        if rec.job.job_id in india_jobs_map:
+                        if rec.job.job_id in india_jobs_map or rec.job.job_id in already_done:
                             continue
                         if idx < 40:
                             abroad_jobs_map[rec.job.job_id] = rec.job
                         else:
                             abroad_overflow.append(rec.job)
 
+                    batch_evaluated_now: list[EvaluatedJobRecord] = []
                     if india_jobs_map:
                         ind_batch = await self.job_matcher.evaluate_batch(
                             jobs=list(india_jobs_map.values()),
                             profile=profile,
                             preferences=preferences,
-                            already_evaluated_ids=set(existing_evals.keys()),
+                            already_evaluated_ids=already_done,
                             max_concurrency=4,
                             region="india",
                         )
+                        batch_evaluated_now.extend(ind_batch.evaluated)
                         evaluated_records.extend(ind_batch.evaluated)
                         ai_failed_jobs.extend(ind_batch.failed_jobs)
                     if abroad_jobs_map:
@@ -858,29 +1005,49 @@ class JobHunterEngine:
                             jobs=list(abroad_jobs_map.values()),
                             profile=profile,
                             preferences=preferences,
-                            already_evaluated_ids=set(existing_evals.keys()),
+                            already_evaluated_ids=already_done,
                             max_concurrency=4,
                             region="abroad",
                         )
+                        batch_evaluated_now.extend(abr_batch.evaluated)
                         evaluated_records.extend(abr_batch.evaluated)
                         ai_failed_jobs.extend(abr_batch.failed_jobs)
                     ai_failed_jobs.extend(abroad_overflow)
 
-                    if india_jobs_map or abroad_jobs_map:
-                        await self.repository.append_evaluations(evaluated_records)
-                        await self.repository.save_pending_ai(ai_failed_jobs)
-                        if self.nvidia_client.is_configured:
-                            self.state_manager.record_success(
-                                "ai:nvidia",
-                                timestamp=datetime.now(self.tz),
-                                jobs_fetched=len(evaluated_records),
-                            )
+                    if batch_evaluated_now:
+                        await self.repository.append_evaluations(batch_evaluated_now)
+                        for ev in batch_evaluated_now:
+                            if (
+                                ev.evaluation.eligible
+                                and ev.evaluation.experience_match
+                                and ev.evaluation.recommendation != "SKIP"
+                            ):
+                                self.publish_event(
+                                    {
+                                        "type": "new_job",
+                                        "region": "abroad" if ev.job_id in abroad_jobs_map else "india",
+                                        "job_id": ev.job_id,
+                                        "title": ev.title,
+                                        "company": ev.company,
+                                        "score": ev.evaluation.match_score,
+                                    }
+                                )
+                    await self.repository.save_pending_ai(ai_failed_jobs)
+                    if self.nvidia_client.is_configured and evaluated_records:
+                        self.state_manager.record_success(
+                            "ai:nvidia",
+                            timestamp=datetime.now(self.tz),
+                            jobs_fetched=len(evaluated_records),
+                        )
 
             # 5. WhatsApp Instant Notifications for High Matches.
             whatsapp_sent = 0
             if send_notifications and evaluated_records and not dry_run:
                 notif_mgr = self.build_notification_manager(preferences, sources)
-                jobs_by_id = {r.job.job_id: r.job for r in relevant_records}
+                jobs_by_id = {
+                    r.job.job_id: r.job
+                    for r in [*relevant_records, *undated_new_records, *abroad_records]
+                }
                 whatsapp_sent = await notif_mgr.notify_high_matches(
                     evaluated_records, jobs_by_id=jobs_by_id
                 )
@@ -894,10 +1061,6 @@ class JobHunterEngine:
 
             run_metrics = None
             if not dry_run:
-                await self.repository.append_jobs(all_new_jobs)
-                await self.repository.append_relevant_jobs(relevant_records)
-                await self.repository.append_undated_new_jobs(undated_new_records)
-                await self.repository.append_abroad_jobs(abroad_records)
                 await self.repository.save_seen_index(deduplicator.export_index())
                 await self.state_manager.save()
                 await self.ai_requirements_tracker.update(
@@ -983,7 +1146,7 @@ class JobHunterEngine:
             return newly_added
 
     async def rebalance_company_priorities(self) -> dict[str, int]:
-        """Promote India/relevant-yielding companies to high and demote 0-India US boards to low."""
+        """Promote TN/Bengaluru & Global-Remote companies to high; demote non-matching boards."""
         companies = load_companies(self.settings.companies_file)
         if not companies:
             return {"promoted": 0, "demoted": 0}
@@ -992,23 +1155,33 @@ class JobHunterEngine:
         if not jobs:
             return {"promoted": 0, "demoted": 0}
 
-        india_tokens = (
+        target_tokens = (
             "india",
             "bengaluru",
             "bangalore",
             "chennai",
             "coimbatore",
+            "madurai",
+            "trichy",
+            "tiruchirappalli",
+            "salem",
+            "hosur",
+            "vellore",
             "karnataka",
             "tamil nadu",
+            "anywhere",
+            "worldwide",
+            "remote, global",
+            "global remote",
         )
         total_by_company: Counter[str] = Counter()
-        india_by_company: Counter[str] = Counter()
+        target_by_company: Counter[str] = Counter()
         for job in jobs:
             comp_key = job.company.strip().lower()
             total_by_company[comp_key] += 1
             loc = (job.location or "").lower()
-            if any(tok in loc for tok in india_tokens):
-                india_by_company[comp_key] += 1
+            if any(tok in loc for tok in target_tokens):
+                target_by_company[comp_key] += 1
 
         promoted = 0
         demoted = 0
@@ -1019,10 +1192,10 @@ class JobHunterEngine:
                     comp.priority = "low"
                     comp.check_interval_seconds = 3600
                     demoted += 1
-            elif india_by_company[key] > 0:
+            elif target_by_company[key] > 0:
                 if comp.priority != "high":
                     comp.priority = "high"
-                    comp.check_interval_seconds = 300
+                    comp.check_interval_seconds = 180
                     promoted += 1
             elif total_by_company[key] >= 25:
                 if comp.priority != "low":

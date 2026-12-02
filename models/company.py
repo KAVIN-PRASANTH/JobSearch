@@ -19,6 +19,8 @@ ATSPlatform = Literal[
     "zohorecruit",
     "pyjamahr",
     "darwinbox",
+    "dover",
+    "teamtailor",
     "custom",
 ]
 

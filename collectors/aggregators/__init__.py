@@ -12,6 +12,7 @@ from collectors.aggregators.remoteok import RemoteOKCollector
 from collectors.aggregators.remotive import RemotiveCollector
 from collectors.aggregators.unstop import UnstopCollector
 from collectors.aggregators.weworkremotely import WeWorkRemotelyCollector
+from collectors.aggregators.workingnomads import WorkingNomadsCollector
 
 __all__ = [
     "AdzunaCollector",
@@ -26,5 +27,6 @@ __all__ = [
     "RemotiveCollector",
     "UnstopCollector",
     "WeWorkRemotelyCollector",
+    "WorkingNomadsCollector",
 ]
 

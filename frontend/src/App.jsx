@@ -53,6 +53,7 @@ export default function App() {
   const [serverToday, setServerToday] = useState("");
   const [extraDates, setExtraDates] = useState([]);
   const [loadingPrevDay, setLoadingPrevDay] = useState(false);
+  const [sseConnected, setSseConnected] = useState(false);
   const [availableSources, setAvailableSources] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
   const [busyAction, setBusyAction] = useState("");
@@ -310,11 +311,46 @@ export default function App() {
     playNewJobChime,
   ]);
 
+  const loadDataRef = useRef(loadData);
+  loadDataRef.current = loadData;
+
   useEffect(() => {
     loadData();
     const timer = setInterval(loadData, 30000);
     return () => clearInterval(timer);
   }, [loadData]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.EventSource === "undefined") {
+      return undefined;
+    }
+    let debounceTimer = null;
+    const source = new EventSource("/api/system/events");
+    source.onopen = () => setSseConnected(true);
+    source.onerror = () => setSseConnected(false);
+    source.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg?.type === "connected") {
+          setSseConnected(true);
+          return;
+        }
+        if (msg?.type === "new_job") {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            loadDataRef.current();
+          }, 350);
+        }
+      } catch {
+        // ignore keepalive/non-JSON comments
+      }
+    };
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      source.close();
+      setSseConnected(false);
+    };
+  }, []);
 
   const openDetail = async (jobId) => {
     const res = await fetch(`/api/jobs/${jobId}`);
@@ -444,6 +480,14 @@ export default function App() {
                 >
                   {overview?.status === "running" ? "Running" : "Paused"}
                 </span>
+                {sseConnected && (
+                  <span
+                    title="Instant Server-Sent Events push active (<1s alerts)"
+                    className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-medium text-cyan-300"
+                  >
+                    Live Stream
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400">
                 Local AI Job Discovery · JSON/JSONL Storage · WhatsApp Alerts

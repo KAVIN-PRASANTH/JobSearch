@@ -105,6 +105,9 @@ async def _request_with_retry(
                     429, f"Rate limited by {domain_key}", retry_after=wait_seconds
                 )
 
+            if response.status_code == 304:
+                return response
+
             if response.status_code >= 500:
                 raise RetryableHTTPError(
                     response.status_code,
@@ -136,6 +139,42 @@ async def fetch_json_with_retry(
         max_attempts=max_attempts,
     )
     return response.json()
+
+
+async def fetch_json_conditional(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    rate_limiter: DomainRateLimiter | None = None,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    etag: str | None = None,
+    last_modified: str | None = None,
+    max_attempts: int = 3,
+) -> tuple[Any, bool, str | None, str | None]:
+    """Fetch JSON with ETag / If-Modified-Since short-circuiting.
+
+    Returns (payload, not_modified, response_etag, response_last_modified).
+    """
+    req_headers = dict(headers or {})
+    if etag:
+        req_headers["If-None-Match"] = etag
+    if last_modified:
+        req_headers["If-Modified-Since"] = last_modified
+
+    response = await _request_with_retry(
+        client,
+        url,
+        rate_limiter=rate_limiter,
+        params=params,
+        headers=req_headers or None,
+        max_attempts=max_attempts,
+    )
+    resp_etag = response.headers.get("ETag") or etag
+    resp_lm = response.headers.get("Last-Modified") or last_modified
+    if response.status_code == 304:
+        return None, True, resp_etag, resp_lm
+    return response.json(), False, resp_etag, resp_lm
 
 
 async def post_json_with_retry(

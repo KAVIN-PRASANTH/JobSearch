@@ -185,7 +185,35 @@ class JobSpyCollector:
             # Add Remote India search without duplicating non-remote city queries.
             for query in queries[: min(limit, len(queries))]:
                 plan.append((query, "India", True))
+
+        if settings.include_global_remote_search and queries and settings.global_remote_locations:
+            g_limit = max(1, int(settings.global_remote_query_limit))
+            for query in queries[: min(g_limit, len(queries))]:
+                for g_loc in settings.global_remote_locations:
+                    if g_loc and g_loc.strip():
+                        plan.append((query, g_loc.strip(), True))
         return plan
+
+    @staticmethod
+    def _resolve_country_indeed(location: str, default_country: str) -> str:
+        """Select the Indeed country code matching a location (supports worldwide remote)."""
+        low = (location or "").strip().lower()
+        mapping = (
+            (("united states", "usa", "u.s."), "USA"),
+            (("united kingdom", "uk", "u.k.", "london"), "UK"),
+            (("canada",), "Canada"),
+            (("germany", "berlin", "munich"), "Germany"),
+            (("netherlands", "amsterdam"), "Netherlands"),
+            (("singapore",), "Singapore"),
+            (("australia", "sydney", "melbourne"), "Australia"),
+            (("ireland", "dublin"), "Ireland"),
+            (("uae", "dubai", "united arab emirates"), "UAE"),
+            (("india", "bengaluru", "bangalore", "chennai", "coimbatore", "tamil nadu", "madurai", "trichy", "hosur", "salem"), "India"),
+        )
+        for tokens, country in mapping:
+            if any(tok in low for tok in tokens):
+                return country
+        return default_country
 
     @staticmethod
     def _rotate_plan_slice(
@@ -302,7 +330,9 @@ class JobSpyCollector:
                         "location": location,
                         "results_wanted": results_wanted,
                         "hours_old": hours_old,
-                        "country_indeed": settings.country_indeed,
+                        "country_indeed": self._resolve_country_indeed(
+                            location, settings.country_indeed
+                        ),
                         "job_type": settings.job_type,
                         "is_remote": is_remote_flag,
                         "description_format": "markdown",

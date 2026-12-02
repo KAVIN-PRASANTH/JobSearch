@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from api.routes.jobs import _format_portal_name, _load_region_relevant_records
 from core.engine import JobHunterEngine, load_companies
@@ -204,4 +207,36 @@ async def get_ai_requirements_report(request: Request) -> dict[str, Any]:
     """Return collected requirements and resume skill gaps across AI Engineer roles."""
     engine: JobHunterEngine = request.app.state.engine
     return engine.ai_requirements_tracker.get_report()
+
+
+@router.get("/events")
+async def stream_system_events(request: Request) -> StreamingResponse:
+    """Server-Sent Events endpoint pushing newly matched jobs immediately."""
+    engine: JobHunterEngine = request.app.state.engine
+    queue = engine.subscribe_events()
+
+    async def _event_generator():
+        try:
+            yield "retry: 3000\n\n"
+            yield f"data: {json.dumps({'type': 'connected'})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    yield f"data: {json.dumps(payload, default=str)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            engine.unsubscribe_events(queue)
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 

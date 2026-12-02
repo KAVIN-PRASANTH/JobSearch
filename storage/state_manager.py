@@ -24,11 +24,17 @@ class StateManager:
         return {k: v for k, v in data.items() if isinstance(v, dict)}
 
     def record_success(
-        self, key: str, *, timestamp: datetime, jobs_fetched: int
+        self,
+        key: str,
+        *,
+        timestamp: datetime,
+        jobs_fetched: int,
+        etag: str | None = None,
+        last_modified: str | None = None,
     ) -> None:
         """Mark a collector target as healthy after a successful run."""
         prev = self._state.get(key, {})
-        self._state[key] = {
+        entry: dict[str, Any] = {
             "status": "active",
             "last_run_at": timestamp.isoformat(),
             "last_success_at": timestamp.isoformat(),
@@ -37,6 +43,13 @@ class StateManager:
             "last_error": None,
             "total_runs": prev.get("total_runs", 0) + 1,
         }
+        eff_etag = etag if etag is not None else prev.get("etag")
+        eff_lm = last_modified if last_modified is not None else prev.get("last_modified")
+        if eff_etag:
+            entry["etag"] = eff_etag
+        if eff_lm:
+            entry["last_modified"] = eff_lm
+        self._state[key] = entry
 
     def record_failure(self, key: str, *, timestamp: datetime, error: str) -> None:
         """Mark a collector target as degraded/failing with error diagnostics."""
