@@ -103,22 +103,75 @@ def test_rule_filter_warns_when_upper_experience_exceeds_max() -> None:
 
 
 def test_rule_filter_rejects_sr_abbreviations_and_non_target_indian_cities() -> None:
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
     rf = RuleFilter(_strict_prefs())
 
-    sr_dot = rf.evaluate(_job(title="Sr. Software Engineer"))
+    sr_dot = rf.evaluate(_job(title="Sr. Software Engineer"), reference_time=now)
     assert not sr_dot.passed
     assert sr_dot.rejected_by == "excluded_title"
 
-    sr_plain = rf.evaluate(_job(title="Sr Production Engineer"))
+    sr_plain = rf.evaluate(_job(title="Sr Production Engineer"), reference_time=now)
     assert not sr_plain.passed
     assert sr_plain.rejected_by == "excluded_title"
 
-    pune = rf.evaluate(_job(location="Pune, MH, India"))
+    pune = rf.evaluate(_job(location="Pune, MH, India"), reference_time=now)
     assert not pune.passed
     assert pune.rejected_by == "location"
 
-    india_only = rf.evaluate(_job(location="India"))
+    india_only = rf.evaluate(_job(location="India"), reference_time=now)
     assert india_only.passed
+
+
+def test_rule_filter_skill_first_allows_unusual_titles_and_blocks_non_tech() -> None:
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    rf = RuleFilter(
+        _strict_prefs(),
+        candidate_skills={"python", "fastapi", "langgraph", "pgvector", "mcp", "postgresql"},
+    )
+
+    fde = rf.evaluate(_job(title="Forward Deployed Engineer"), reference_time=now)
+    assert fde.passed
+
+    art_ai = rf.evaluate(_job(title="Artificial Intelligence Engineer"), reference_time=now)
+    assert art_ai.passed
+
+    mts = rf.evaluate(
+        _job(
+            title="Member of Technical Staff",
+            description="Build Python FastAPI and LangGraph services with PostgreSQL pgvector.",
+        ),
+        reference_time=now,
+    )
+    assert mts.passed
+
+    weird_skill = rf.evaluate(
+        _job(
+            title="Founding Builder",
+            description="Own our FastAPI backend, LangGraph agent loop, and pgvector database.",
+        ),
+        reference_time=now,
+    )
+    assert weird_skill.passed
+
+    accountant = rf.evaluate(
+        _job(
+            title="Accountant",
+            description="Work at an AI startup building LLM tools; familiarity with Python/SQL nice to have.",
+        ),
+        reference_time=now,
+    )
+    assert not accountant.passed
+    assert accountant.rejected_by == "role_relevance"
+
+    recruiter = rf.evaluate(
+        _job(
+            title="Technical Recruiter",
+            description="Hire Python, FastAPI, and LLM engineers.",
+        ),
+        reference_time=now,
+    )
+    assert not recruiter.passed
+    assert recruiter.rejected_by == "role_relevance"
 
 
 def test_rule_filter_enforces_24h_portals_72h_career_pages_and_2_5y_limit() -> None:

@@ -25,6 +25,7 @@ data/*.bak*
 logs/
 backups/
 resumes/*.pdf
+resumes/deprecated/
 resumes/candidate_profile.json
 
 # IDE / OS

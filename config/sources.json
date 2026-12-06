@@ -40,15 +40,21 @@
     "search_queries": [
       "AI Engineer",
       "Applied AI Engineer",
+      "Forward Deployed Engineer",
       "LLM Engineer",
       "Generative AI Engineer",
       "GenAI Engineer",
       "Agentic AI Engineer",
       "AI Product Engineer",
+      "Artificial Intelligence Engineer",
+      "AI Solutions Engineer",
       "Full Stack AI Engineer",
       "ML Engineer",
       "Machine Learning Engineer",
       "LLM Evaluation Engineer",
+      "LangGraph Python",
+      "RAG FastAPI Python",
+      "MCP AI Python",
       "AI Developer",
       "Python Engineer",
       "Python Developer",
@@ -60,19 +66,23 @@
       "Software Developer",
       "Associate Software Engineer",
       "SDE I",
+      "Platform Engineer",
+      "Solutions Engineer",
       "Product Engineer",
       "Automation Engineer",
-      "Graduate Engineer Trainee"
+      "Data Scientist"
     ],
     "boolean_query_groups": [
-      "(\"Applied AI Engineer\" OR \"LLM Engineer\" OR \"Generative AI Engineer\" OR \"Agentic AI Engineer\")",
-      "(\"AI Product Engineer\" OR \"ML Engineer\" OR \"LLM Evaluation Engineer\" OR \"AI Engineer\")",
-      "(\"GenAI Engineer\" OR \"Full Stack AI Engineer\" OR \"AI Developer\" OR \"Machine Learning Engineer\")",
+      "(\"Applied AI Engineer\" OR \"Forward Deployed Engineer\" OR \"LLM Engineer\" OR \"Agentic AI Engineer\")",
+      "(\"LangGraph\" OR \"MCP\" OR \"pgvector\" OR \"Hybrid Search\") Python",
+      "(\"RAG\" OR \"OpenAI\" OR \"Anthropic\" OR \"LLM\") \"FastAPI\" Python",
+      "(\"Generative AI Engineer\" OR \"Artificial Intelligence Engineer\" OR \"AI Product Engineer\" OR \"AI Engineer\")",
+      "(\"GenAI Engineer\" OR \"AI Solutions Engineer\" OR \"LLM Evaluation Engineer\" OR \"ML Engineer\")",
       "(\"Python Engineer\" OR \"Python Developer\" OR \"Backend Engineer\" OR \"Backend Developer\")"
     ],
     "secondary_boolean_query_groups": [
-      "(\"Software Engineer\" OR \"Software Developer\" OR \"Associate Software Engineer\" OR \"SDE I\")",
-      "(\"Product Engineer\" OR \"Automation Engineer\" OR \"Graduate Engineer Trainee\")"
+      "(\"Software Engineer\" OR \"Software Developer\" OR \"Member of Technical Staff\" OR \"SDE I\") Python",
+      "(\"Platform Engineer\" OR \"Solutions Engineer\" OR \"Product Engineer\" OR \"Automation Engineer\")"
     ],
     "boolean_supported_sites": [
       "indeed",
@@ -167,11 +177,14 @@
     "adzuna_enabled": true,
     "jooble_enabled": true,
     "search_queries": [
+      "Applied AI Engineer",
       "AI Engineer",
+      "Forward Deployed Engineer",
+      "LLM Engineer",
       "GenAI Engineer",
+      "LangGraph RAG Python",
       "Python Developer",
-      "Backend Developer",
-      "Software Engineer"
+      "Backend Engineer"
     ],
     "adzuna_country": "in",
     "adzuna_countries": ["in", "us", "gb", "ca", "de", "sg"],

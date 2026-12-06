@@ -887,6 +887,73 @@ async def test_ai_requirements_tracker_collects_ai_jobs_and_missing_skills(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_ai_requirements_tracker_focuses_on_applied_ai_and_python_dev(tmp_path: Path) -> None:
+    from processing.ai_requirements_tracker import is_ai_engineer_role
+
+    assert is_ai_engineer_role("Applied AI Engineer")
+    assert is_ai_engineer_role("Python Developer")
+    assert is_ai_engineer_role("Forward Deployed Engineer - AI")
+    assert not is_ai_engineer_role("Computer Vision Engineer")
+    assert not is_ai_engineer_role("Technical Recruiter")
+
+    fm = FileManager()
+    out_file = tmp_path / "ai_reqs.json"
+    # Seed a legacy Computer Vision entry that should be pruned on update.
+    await fm.write_json_atomic(
+        out_file,
+        {
+            "jobs": [
+                {
+                    "job_id": "legacy-cv",
+                    "title": "Computer Vision Engineer",
+                    "company": "OldCo",
+                    "skills_asked": ["PyTorch"],
+                }
+            ]
+        },
+    )
+    tracker = AIRequirementsTracker(fm, out_file)
+    now = datetime(2026, 12, 6, 10, 0, tzinfo=timezone.utc)
+    profile = CandidateProfile(
+        headline="Applied AI Engineer | Python & LLM Systems",
+        skills=["Python", "FastAPI", "LangGraph", "MCP", "PostgreSQL", "pgvector", "RLHF Evaluation"],
+    )
+    report = await tracker.update(
+        jobs=[
+            JobRecord(
+                job_id="py-1",
+                external_id="py-1",
+                title="Python Developer",
+                company="BackendCo",
+                description="Python, FastAPI, PostgreSQL, Redis, Docker, Fine-tuning with LoRA.",
+                source="greenhouse",
+                job_url="https://boards.greenhouse.io/backend/1",
+                first_seen_at=now,
+                last_seen_at=now,
+            ),
+            JobRecord(
+                job_id="cv-1",
+                external_id="cv-1",
+                title="Computer Vision Engineer",
+                company="VisionCo",
+                description="OpenCV and CUDA pipelines.",
+                source="lever",
+                job_url="https://jobs.lever.co/vision/1",
+                first_seen_at=now,
+                last_seen_at=now,
+            ),
+        ],
+        profile=profile,
+        tz_name="Asia/Kolkata",
+    )
+    assert report["total_ai_jobs_analyzed"] == 1
+    assert "Fine-tuning" not in report["resume_skills_detected"]
+    missing = [x["skill"] for x in report["top_missing_skills_to_learn"]]
+    assert "Redis" in missing and "Fine-tuning" in missing
+    assert "FastAPI" not in missing
+
+
+@pytest.mark.asyncio
 async def test_jobspy_deep_pagination_early_stop_and_rotation() -> None:
     calls: list[dict] = []
 

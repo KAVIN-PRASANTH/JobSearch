@@ -35,10 +35,42 @@ _INDIA_PORTAL_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _INDIA_ONLY_SOURCES = {"jobspy_naukri", "unstop"}
-_NON_CODING_ENGINEER_RE = re.compile(
-    r"\b(?:sales\s+engineer|presales|pre-sales|solutions\s+consultant|support\s+engineer|customer\s+support|technical\s+support|quality\s+test|qa\s+engineer|sdet)\b",
+_NON_TECH_ROLE_RE = re.compile(
+    r"\b(?:"
+    r"sales(?:\s+engineer)?|presales|pre-sales|solutions?\s+consultant|inside\s+sales|"
+    r"account\s+executive|business\s+development|bde|bdr|customer\s+success|"
+    r"renewal(?:\s+sales)?(?:\s+specialist)?|revenue\s+operations|revops|"
+    r"recruiter|talent\s+acquisition|human\s+resources|hr|payroll|people\s+partner|"
+    r"accountant|bookkeeper|audit(?:or)?|tax(?:\s+analyst)?|credit\s+risk|cost\s+analyst|economist|"
+    r"order\s+fulfil?ment|procurement|supply\s+chain|logistics|operations\s+associate|fraud\s+operations|"
+    r"legal\s+counsel|compliance\s+officer|"
+    r"(?:customer|technical|business|application|it|production)\s+support|"
+    r"support\s+(?:engineer|specialist|analyst|coordinator|systems)|escalation\s+engineer|lms\s+admin|"
+    r"quality\s+(?:assurance|test)|qa(?:\s+(?:engineer|tester|analyst|lead|automation))?|tester|sdet|manual\s+qa|"
+    r"(?:communication|graphic|interaction|visual|product|ui\s*/?\s*ux|ux|ui)\s+designer|"
+    r"marketing|content\s+writer|seo|brand\s+(?:manager|specialist)|"
+    r"(?:product|project|program)\s+manager|\bapm\b|system\s+administrator|platform\s+administrator|"
+    r"mechanical|electrical|civil|manufacturing|hardware\s+engineer|embedded|"
+    r"robot\s+data\s+collection|(?:medical|clinical)\s+(?:assistant|officer|reviewer)|nurse|teacher"
+    r")\b",
     re.IGNORECASE,
 )
+# Compatibility alias for existing callers/tests importing _NON_CODING_ENGINEER_RE.
+_NON_CODING_ENGINEER_RE = _NON_TECH_ROLE_RE
+
+_GENERIC_SKILL_MATCH_EXCLUDE = {
+    "api",
+    "apis",
+    "git",
+    "github",
+    "agile",
+    "scrum",
+    "agile/scrum",
+    "code review",
+    "testing",
+    "rest apis",
+    "rest api",
+}
 _UNSUPPORTED_TITLE_STACKS: tuple[tuple[str, tuple[str, ...], re.Pattern[str]], ...] = (
     ("Go/Golang", ("go", "golang"), re.compile(r"(?<!\w)(?:go|golang)(?!\w)", re.IGNORECASE)),
     ("Java", ("java",), re.compile(r"\bjava\b", re.IGNORECASE)),
@@ -135,6 +167,25 @@ class RuleFilter:
             for role in preferences.target_roles
             if role.strip()
         ]
+        matchable_skills = sorted(
+            {
+                s
+                for s in self.candidate_skills
+                if len(s) >= 3 and s not in _GENERIC_SKILL_MATCH_EXCLUDE
+            },
+            key=len,
+            reverse=True,
+        )
+        self._skill_match_re = (
+            re.compile(
+                r"(?<!\w)(?:"
+                + "|".join(re.escape(tok) for tok in matchable_skills)
+                + r")(?!\w)",
+                re.IGNORECASE,
+            )
+            if matchable_skills
+            else None
+        )
 
     def evaluate(
         self, job: JobRecord, *, reference_time: datetime | None = None
@@ -163,13 +214,13 @@ class RuleFilter:
                     reasons=[f"Title matched excluded keyword ({pattern.pattern})"],
                 )
 
-        # 3. Role relevance + resume primary-stack alignment check.
-        role_match = self._matches_target_role(job.title)
+        # 3. Role relevance + resume primary-stack alignment check (skill-first).
+        role_match = self._matches_target_role(job)
         if not role_match:
             return FilterDecision(
                 passed=False,
                 rejected_by="role_relevance",
-                reasons=[f"Title '{job.title}' outside target AI/Python/SWE roles"],
+                reasons=[f"Title '{job.title}' outside technical/skill-aligned scope"],
             )
         reasons.append(f"Role match: {role_match}")
 
@@ -248,24 +299,42 @@ class RuleFilter:
 
         return FilterDecision(passed=True, reasons=reasons, warnings=warnings)
 
-    def _matches_target_role(self, title: str) -> str | None:
-        if _NON_CODING_ENGINEER_RE.search(title):
+    def _matches_target_role(self, job_or_title: JobRecord | str) -> str | None:
+        job = job_or_title if isinstance(job_or_title, JobRecord) else None
+        title = job.title if job is not None else str(job_or_title)
+        if _NON_TECH_ROLE_RE.search(title):
             return None
         for role, pattern in zip(self.preferences.target_roles, self._target_patterns):
             if pattern.search(title):
                 return role
 
-        # Cover common role phrasing variants not literally listed in target_roles.
         lower = title.lower()
+        if re.search(r"\b(?:forward\s+deployed|member\s+of\s+technical\s+staff|\bmts\b)\b", lower):
+            return "Forward Deployed / Technical Staff"
         if re.search(r"\bsde[- ]?(?:1|i|2|ii)?\b", lower):
             return "SDE role pattern"
-        if "graduate engineer trainee" in lower or re.search(r"\bget\b", lower) and "engineer" in lower:
+        if "graduate engineer trainee" in lower or (
+            re.search(r"\bget\b", lower) and "engineer" in lower
+        ):
             return "Graduate Engineer Trainee"
         if re.search(
-            r"\b(?:ai|ml|genai|llm|nlp|python|backend|back-end|software|full[- ]?stack|platform|founding|automation|product)\b",
+            r"\b(?:ai|artificial\s+intelligence|ml|genai|generative\s+ai|llm|nlp|rag|agentic|deep\s+learning|"
+            r"forward\s+deployed|solutions|python|backend|back-end|software|full[- ]?stack|platform|"
+            r"founding|automation|product|data|research|systems|gtm|analytics|devops|cloud|"
+            r"site\s+reliability|sre|development|applied|associate)\b",
             lower,
-        ) and re.search(r"\b(?:engineer|developer|sde|programmer|scientist)\b", lower):
+        ) and re.search(
+            r"\b(?:engineer|engineering|developer|sde|programmer|scientist|researcher|technologist)\b",
+            lower,
+        ):
             return "Engineering/AI title pattern"
+
+        # Skill-first fallback for unusual engineering/specialist titles aligning with >= 2 resume skills.
+        if job is not None and self._skill_match_re is not None:
+            corpus = f"{job.title or ''}\n{job.description or ''}\n{' '.join(job.skills or [])}"[:6000]
+            hits = sorted({m.lower() for m in self._skill_match_re.findall(corpus)})
+            if len(hits) >= 2:
+                return f"Skill-aligned match ({', '.join(hits[:4])})"
         return None
 
     def _matches_resume_stack(self, job: JobRecord) -> tuple[bool, str | None]:

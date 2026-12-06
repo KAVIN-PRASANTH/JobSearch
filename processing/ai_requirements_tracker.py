@@ -1,4 +1,4 @@
-"""Dedicated tracker collecting requirements and skill gaps across AI Engineer roles."""
+"""Dedicated tracker collecting requirements and skill gaps across Applied AI & Python Developer roles."""
 
 from __future__ import annotations
 
@@ -14,13 +14,19 @@ from models.job import JobRecord
 from storage.file_manager import FileManager
 
 
-_AI_ROLE_DOMAIN_RE = re.compile(
-    r"(?:\b(?:ai|gen(?:erative)?\s*ai|llm|agentic\s*ai|applied\s*ai|ml|machine\s*learning|"
-    r"mlops|nlp|deep\s*learning|computer\s*vision|foundation\s*model)\b|\bai/)",
+_APPLIED_AI_ROLE_RE = re.compile(
+    r"(?:\b(?:applied\s+ai|agentic(?:\s+ai)?|gen(?:erative)?\s*ai|llm|ai|artificial\s+intelligence|"
+    r"forward\s+deployed(?:\s+ai)?)\b|\bai/)",
     re.IGNORECASE,
 )
+_PYTHON_DEV_ROLE_RE = re.compile(r"\bpython\b", re.IGNORECASE)
 _TECH_TITLE_RE = re.compile(
-    r"\b(?:engineer|developer|scientist|researcher|architect|specialist|sde)\b",
+    r"\b(?:engineer|developer|programmer|architect|specialist|sde|forward\s+deployed)\b",
+    re.IGNORECASE,
+)
+_TRACKER_EXCLUDED_RE = re.compile(
+    r"\b(?:computer\s+vision|robotics|hardware|mechanical|embedded|firmware|"
+    r"java|golang|salesforce|sap|sales|account\s+executive|recruiter|support)\b",
     re.IGNORECASE,
 )
 
@@ -62,13 +68,16 @@ _AI_SKILL_CATALOG: list[tuple[str, re.Pattern[str]]] = [
     ("MCP", re.compile(r"\bmodel context protocol\b|\bmcp\b", re.IGNORECASE)),
     ("Prompt Engineering", re.compile(r"\bprompt\s+engineering\b", re.IGNORECASE)),
     ("LLM Evaluation", re.compile(r"\b(?:llm|model|ai)\s+eval(?:uation|s)?\b|\bragas\b|\bdeepeval\b", re.IGNORECASE)),
-    ("Fine-tuning", re.compile(r"\bfine[- ]?tun(?:e|ing)\b|\blora\b|\bqlora\b|\bpeft\b|\bsft\b|\bdpo\b|\brlhf\b", re.IGNORECASE)),
+    ("SQLAlchemy", re.compile(r"\bsqlalchemy\b", re.IGNORECASE)),
+    ("Server-Sent Events (SSE)", re.compile(r"\bsse\b|server[- ]sent events", re.IGNORECASE)),
+    ("pytest", re.compile(r"\bpytest\b", re.IGNORECASE)),
+    ("Fine-tuning", re.compile(r"\bfine[- ]?tun(?:e|ing)\b|\blora\b|\bqlora\b|\bpeft\b", re.IGNORECASE)),
     ("vLLM", re.compile(r"\bvllm\b|\bsglang\b|\btensorrt\b|\bonnx\b|\btriton\b", re.IGNORECASE)),
     ("Vector Databases", re.compile(r"\bvector\s*(?:db|database|search|store)s?\b|\bpinecone\b|\bqdrant\b|\bweaviate\b|\bmilvus\b|\bchroma(?:db)?\b|\bpgvector\b|\bfaiss\b", re.IGNORECASE)),
     ("Embeddings & Reranking", re.compile(r"\bembeddings?\b|\brerank(?:ing|er)?\b|\bhybrid search\b|\bbm25\b", re.IGNORECASE)),
     ("Observability (LangSmith/Langfuse)", re.compile(r"\blangsmith\b|\blangfuse\b|\bweights\s*&?\s*biases\b|\bw&b\b|\bmlflow\b|\barize\b", re.IGNORECASE)),
     ("Guardrails", re.compile(r"\bguardrails?\b", re.IGNORECASE)),
-    ("OpenAI / Anthropic APIs", re.compile(r"\bopenai\b|\banthropic\b|\bclaude\b|\bgpt[- ]?4\b", re.IGNORECASE)),
+    ("OpenAI / Anthropic APIs", re.compile(r"\bopenai\b|\banthropic\b|\bclaude\b|\bgemini\b|\bgpt[- ]?4\b", re.IGNORECASE)),
     ("Docker", re.compile(r"\bdocker\b", re.IGNORECASE)),
     ("Kubernetes", re.compile(r"\bkubernetes\b|\bk8s\b", re.IGNORECASE)),
     ("AWS", re.compile(r"\baws\b|amazon web services|\bbedrock\b|\bsagemaker\b", re.IGNORECASE)),
@@ -94,12 +103,16 @@ _BOILERPLATE_RE = re.compile(
 
 
 def is_ai_engineer_role(title: str) -> bool:
-    """Return True when job title represents an AI/ML/LLM/GenAI/MLOps engineering role."""
-    if not title:
+    """Return True when title targets Applied AI/GenAI/LLM/Agentic AI or Python Developer roles."""
+    if not title or _TRACKER_EXCLUDED_RE.search(title):
         return False
-    if "ai product engineer" in title.lower():
+    low = title.lower()
+    if "ai product engineer" in low or "forward deployed" in low:
         return True
-    return bool(_AI_ROLE_DOMAIN_RE.search(title) and _TECH_TITLE_RE.search(title))
+    has_tech = bool(_TECH_TITLE_RE.search(title))
+    return has_tech and bool(
+        _APPLIED_AI_ROLE_RE.search(title) or _PYTHON_DEV_ROLE_RE.search(title)
+    )
 
 
 def extract_ai_skills(text: str) -> list[str]:
@@ -239,9 +252,16 @@ class AIRequirementsTracker:
                 "ai_reason": ev.evaluation.reason if ev else prev.get("ai_reason"),
             }
 
-        # Recompute missing_from_resume against latest resume_skills & update any new AI evals.
+        # Keep persisted entries strictly focused on Applied AI & Python Developer titles,
+        # and recompute missing_from_resume against the latest resume_skills & evaluations.
+        self._jobs_by_id = {
+            jid: entry
+            for jid, entry in self._jobs_by_id.items()
+            if is_ai_engineer_role(str(entry.get("title") or ""))
+        }
         for jid, entry in self._jobs_by_id.items():
-            asked = entry.get("skills_asked") or []
+            corpus = f"{entry.get('title') or ''}\n" + " ".join(entry.get("skills_asked") or [])
+            asked = entry.get("skills_asked") or extract_ai_skills(corpus)
             if resume_skills:
                 entry["missing_from_resume"] = [
                     sk for sk in asked if sk not in resume_skills
