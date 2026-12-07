@@ -92,3 +92,45 @@ def test_normalizer_extracts_decimal_experience_ranges() -> None:
     assert job.experience_min == 1.5
     assert job.experience_max == 2.5
 
+
+def test_normalizer_extracts_naukri_url_and_prose_experience_without_false_positives() -> None:
+    normalizer = JobNormalizer("Asia/Kolkata")
+
+    naukri_url_job = normalizer.normalize(
+        RawJob(
+            external_id="nk-1",
+            title="Walk-in || Gen AI Engineer",
+            company="Wipro",
+            location="Bengaluru",
+            description="Strong hands-on experience in Python and Gen AI.",
+            source="jobspy_naukri",
+            job_url="https://www.naukri.com/job-listings-gen-ai-engineer-wipro-bengaluru-6-to-11-years-071226001708",
+        )
+    )
+    assert naukri_url_job.experience_min == 6
+    assert naukri_url_job.experience_max == 11
+
+    prose_job = normalizer.normalize(
+        RawJob(
+            external_id="nk-2",
+            title="Agentic AI Engineer",
+            company="TechCo",
+            description="Has 5 years experience in Python, Data science.",
+            source="jobspy_naukri",
+            job_url="https://www.naukri.com/job-listings-agentic-ai-engineer-techco",
+        )
+    )
+    assert prose_job.experience_min == 5
+
+    blurb_job = normalizer.normalize(
+        RawJob(
+            external_id="gh-2",
+            title="AI Engineer",
+            company="Startup",
+            description="A fintech startup with 10 years of innovation serving clients.",
+            source="greenhouse",
+            job_url="https://boards.greenhouse.io/startup/1",
+        )
+    )
+    assert blurb_job.experience_min is None
+

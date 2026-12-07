@@ -17,6 +17,7 @@ from collectors.ats._helpers import _SENIOR_SKIP_PATTERN
 from collectors.base import CollectionOutcome
 from models.job import RawJob
 from models.preferences import JobSpySourceSettings
+from processing.normalizer import JobNormalizer
 
 
 logger = logging.getLogger("job_hunter.collectors.jobspy")
@@ -534,6 +535,13 @@ class JobSpyCollector:
                 posted_at = str(raw_date)
 
             salary = JobSpyCollector._build_salary(row)
+            raw_exp = _clean_value(row.get("experience_range")) or _clean_value(
+                row.get("experience")
+            )
+            exp_text = f"Experience: {raw_exp}" if raw_exp is not None else ""
+            exp_min, exp_max, _, _ = JobNormalizer.extract_experience_details(
+                exp_text, job_url=str(job_url)
+            )
 
             jobs.append(
                 RawJob(
@@ -545,6 +553,8 @@ class JobSpyCollector:
                     employment_type=_clean_value(row.get("job_type")),
                     description=str(_clean_value(row.get("description")) or ""),
                     salary=salary,
+                    experience_min=float(exp_min) if exp_min is not None else None,
+                    experience_max=float(exp_max) if exp_max is not None else None,
                     source=source_name,
                     job_url=str(job_url),
                     apply_url=str(apply_url),

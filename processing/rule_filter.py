@@ -46,7 +46,7 @@ _NON_TECH_ROLE_RE = re.compile(
     r"legal\s+counsel|compliance\s+officer|"
     r"(?:customer|technical|business|application|it|production)\s+support|"
     r"support\s+(?:engineer|specialist|analyst|coordinator|systems)|escalation\s+engineer|lms\s+admin|"
-    r"quality\s+(?:assurance|test)|qa(?:\s+(?:engineer|tester|analyst|lead|automation))?|tester|sdet|manual\s+qa|"
+    r"quality\s+(?:assurance|test)|qa(?:\s+automation)?(?:\s+(?:engineer|tester|analyst|lead|automation))?|tester|sdet|manual\s+qa|"
     r"(?:communication|graphic|interaction|visual|product|ui\s*/?\s*ux|ux|ui)\s+designer|"
     r"marketing|content\s+writer|seo|brand\s+(?:manager|specialist)|"
     r"(?:product|project|program)\s+manager|\bapm\b|system\s+administrator|platform\s+administrator|"
@@ -331,7 +331,7 @@ class RuleFilter:
 
         # Skill-first fallback for unusual engineering/specialist titles aligning with >= 2 resume skills.
         if job is not None and self._skill_match_re is not None:
-            corpus = f"{job.title or ''}\n{job.description or ''}\n{' '.join(job.skills or [])}"[:6000]
+            corpus = f"{job.title or ''}\n{job.description or ''}\n{' '.join(job.skills or [])}"
             hits = sorted({m.lower() for m in self._skill_match_re.findall(corpus)})
             if len(hits) >= 2:
                 return f"Skill-aligned match ({', '.join(hits[:4])})"
@@ -451,9 +451,11 @@ class RuleFilter:
     ) -> tuple[bool, str, str | None]:
         exp_min = job.experience_min
         exp_max = job.experience_max
-        if exp_min is None and exp_max is None and (job.description or job.title):
+        if exp_min is None and exp_max is None and (job.description or job.title or job.job_url):
             exp_min, exp_max, _, _ = JobNormalizer.extract_experience_details(
-                job.description or "", title=job.title or ""
+                job.description or "",
+                title=job.title or "",
+                job_url=job.job_url or "",
             )
 
         if exp_min is None and exp_max is None:

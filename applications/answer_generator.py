@@ -48,7 +48,7 @@ class AnswerGenerator:
             profile.model_dump(mode="json", exclude={"metadata", "source_resume"}),
             ensure_ascii=False,
         )
-        job_digest = JobAnalyzer.build_job_digest(job, max_description_chars=3500)
+        job_digest = JobAnalyzer.build_job_digest(job)
         q_block = "\n".join(f"{idx}. {q}" for idx, q in enumerate(target_questions, 1))
 
         user_prompt = (

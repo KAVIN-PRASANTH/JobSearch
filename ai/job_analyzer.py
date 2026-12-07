@@ -37,9 +37,16 @@ class JobAnalyzer:
         self.nvidia_client = nvidia_client
 
     @staticmethod
-    def build_job_digest(job: JobRecord, max_description_chars: int = 5000) -> str:
-        """Create a compact factual prompt payload for a JobRecord."""
-        desc = (job.description or "").strip()[:max_description_chars]
+    def build_job_digest(
+        job: JobRecord, max_description_chars: int | None = None
+    ) -> str:
+        """Create a factual prompt payload keeping the full JD unless explicitly capped."""
+        raw_desc = (job.description or "").strip()
+        desc = (
+            raw_desc[:max_description_chars]
+            if max_description_chars is not None and max_description_chars > 0
+            else raw_desc
+        )
         exp_str = "Unspecified"
         if job.experience_min is not None and job.experience_max is not None:
             exp_str = f"{job.experience_min}-{job.experience_max} years"

@@ -173,6 +173,38 @@ def test_rule_filter_skill_first_allows_unusual_titles_and_blocks_non_tech() -> 
     assert not recruiter.passed
     assert recruiter.rejected_by == "role_relevance"
 
+    qa_auto = rf.evaluate(
+        _job(
+            title="QA Automation Engineer GenAI & LLM Testing",
+            description="Python and pytest automation.",
+        ),
+        reference_time=now,
+    )
+    assert not qa_auto.passed
+    assert qa_auto.rejected_by == "role_relevance"
+
+    wipro_url_exp = rf.evaluate(
+        _job(
+            title="Walk-in || Gen AI Engineer",
+            company="Wipro",
+            source="jobspy_naukri",
+            description="Hands-on Python and Generative AI.",
+            experience_min=None,
+            experience_max=None,
+            job_url="https://www.naukri.com/job-listings-gen-ai-engineer-wipro-bengaluru-6-to-11-years-071226001708",
+        ),
+        reference_time=now,
+    )
+    assert not wipro_url_exp.passed
+    assert wipro_url_exp.rejected_by == "experience"
+
+    long_tail_skill_job = _job(
+        title="Founding Builder",
+        description=("About our mission and values. " * 400)
+        + "\nTech stack: FastAPI, LangGraph, pgvector, PostgreSQL.",
+    )
+    assert rf.evaluate(long_tail_skill_job, reference_time=now).passed
+
 
 def test_rule_filter_enforces_24h_portals_72h_career_pages_and_2_5y_limit() -> None:
     now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)

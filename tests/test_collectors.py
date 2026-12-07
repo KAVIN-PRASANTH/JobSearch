@@ -239,3 +239,33 @@ async def test_jobspy_collector_handles_nan_and_site_isolation() -> None:
     assert not google_out.ok
     assert "Simulated Google Jobs block" in (google_out.error or "")
 
+
+@pytest.mark.asyncio
+async def test_jobspy_collector_parses_experience_range_and_url_slug() -> None:
+    def fake_scrape(**kwargs):
+        return pd.DataFrame(
+            [
+                {
+                    "id": "nk-wipro-1",
+                    "site": "naukri",
+                    "title": "Walk-in || Gen AI Engineer",
+                    "company": "Wipro",
+                    "location": "Bengaluru",
+                    "job_url": "https://www.naukri.com/job-listings-gen-ai-engineer-wipro-bengaluru-6-to-11-years-071226001708",
+                    "description": "Python and GenAI development.",
+                    "experience_range": "6-11 Yrs",
+                }
+            ]
+        )
+
+    settings = JobSpySourceSettings(
+        enabled=True,
+        sites=["naukri"],
+        search_queries=["Gen AI Engineer"],
+        locations=["Bengaluru, Karnataka, India"],
+    )
+    outcomes = await JobSpyCollector(scrape_fn=fake_scrape).collect(settings)
+    assert len(outcomes) == 1 and outcomes[0].ok
+    assert outcomes[0].jobs[0].experience_min == 6
+    assert outcomes[0].jobs[0].experience_max == 11
+

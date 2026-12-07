@@ -53,8 +53,12 @@ class EligibilityChecker:
         precheck: EligibilityAssessment,
         ai_result: AIEvaluationResult,
     ) -> AIEvaluationResult:
-        """Ensure hard deterministic blockers prevent accidental APPLY recommendations."""
-        if not precheck.eligible:
+        """Ensure hard deterministic or AI-detected blockers prevent accidental APPLY/REVIEW."""
+        if (
+            not precheck.eligible
+            or not ai_result.experience_match
+            or not ai_result.mandatory_requirements_met
+        ):
             combined_uncertainties = list(
                 dict.fromkeys([*ai_result.uncertainties, *precheck.uncertainties])
             )

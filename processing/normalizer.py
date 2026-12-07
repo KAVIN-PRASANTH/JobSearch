@@ -56,11 +56,17 @@ _EXP_RANGE_RE = re.compile(
     r"|(?:exp(?:erience)?\s*[:\-]\s*)(\d{1,2}(?:\.\d+)?)\s*(?:-|to|–|—)\s*(\d{1,2}(?:\.\d+)?)",
     re.IGNORECASE,
 )
+_URL_EXP_RANGE_RE = re.compile(
+    r"(?:^|[-_/])(\d{1,2}(?:\.\d+)?)[-–_](?:to[-–_])?(\d{1,2}(?:\.\d+)?)[-–_](?:years?|yrs?)(?:[-_/]|$)",
+    re.IGNORECASE,
+)
 _EXP_MIN_CONTEXT_RE = re.compile(
-    r"(?:experience(?:\s+of)?|exp|minimum(?:\s+of)?|min\.?|at\s+least|requires?|with)\s*[:\-]?\s*"
-    r"(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)(?!\w)"
+    r"(?:experience(?:\s+(?:of|in|required))?|exp|minimum(?:\s+of)?|min\.?|at\s+least|requires?|required)\s*[:\-]?\s*"
+    r"(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:or\s+more\s+)?(?:years?|yrs?)(?!\w)"
+    r"|(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+|in\s+|as\s+|with\s+)?"
+    r"(?:[a-z-]+\s+){0,3}?(?:experience|exp)\b"
     r"|(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)\s+(?:of\s+|in\s+|as\s+|with\s+)?"
-    r"(?:[a-z-]+\s+){0,4}?(?:experience|exp|engineering|development|software|programming|python|ml|ai|sre|devops|platform|infrastructure|backend|frontend|data|building|hands-on|working|industry|professional|production|role|related|field|preferred|desired)\b",
+    r"(?:[a-z-]+\s+){0,4}?(?:engineering|development|software|programming|python|ml|ai|sre|devops|platform|infrastructure|backend|frontend|data|building|hands-on|working|industry|professional|production|role|related|field|preferred|desired)\b",
     re.IGNORECASE,
 )
 _EXP_TITLE_PLUS_RE = re.compile(
@@ -98,6 +104,7 @@ class JobNormalizer:
             raw.preferred_experience_min,
             raw.preferred_experience_max,
             title=raw.title,
+            job_url=raw.job_url,
         )
         posted_at = self.parse_datetime(raw.posted_at, reference_time=now)
         updated_at = self.parse_datetime(raw.updated_at, reference_time=now)
@@ -206,10 +213,11 @@ class JobNormalizer:
         explicit_max: float | None = None,
         *,
         title: str = "",
+        job_url: str = "",
     ) -> tuple[int | float | None, int | float | None]:
         """Backward-compatible wrapper returning mandatory (min, max) experience."""
         exp_min, exp_max, _, _ = cls.extract_experience_details(
-            description, explicit_min, explicit_max, title=title
+            description, explicit_min, explicit_max, title=title, job_url=job_url
         )
         return exp_min, exp_max
 
@@ -222,6 +230,7 @@ class JobNormalizer:
         explicit_pref_max: float | None = None,
         *,
         title: str = "",
+        job_url: str = "",
     ) -> tuple[
         int | float | None,
         int | float | None,
@@ -293,7 +302,7 @@ class JobNormalizer:
 
                     ctx_m = _EXP_MIN_CONTEXT_RE.search(line)
                     if ctx_m:
-                        val_str = ctx_m.group(1) or ctx_m.group(2)
+                        val_str = ctx_m.group(1) or ctx_m.group(2) or ctx_m.group(3)
                         if val_str is not None:
                             lo = _num(val_str)
                             if 0 <= float(lo) <= 20:
@@ -317,6 +326,13 @@ class JobNormalizer:
                     lo = _num(title_match.group(1))
                     if 0 <= float(lo) <= 20:
                         mand_min = lo
+
+        if mand_min is None and job_url:
+            url_m = _URL_EXP_RANGE_RE.search(job_url)
+            if url_m:
+                lo, hi = _num(url_m.group(1)), _num(url_m.group(2))
+                if 0 <= float(lo) <= float(hi) <= 25:
+                    mand_min, mand_max = lo, hi
 
         return mand_min, mand_max, pref_min, pref_max
 

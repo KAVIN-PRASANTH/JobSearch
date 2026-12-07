@@ -143,3 +143,48 @@ async def test_nvidia_client_raises_config_error_when_unconfigured() -> None:
         await client.complete_json(
             system_prompt="s", user_prompt="u", response_model=AIEvaluationResult
         )
+
+
+def test_eligibility_reconcile_forces_skip_when_ai_flags_experience_mismatch() -> None:
+    from ai.eligibility_checker import EligibilityAssessment, EligibilityChecker
+
+    precheck = EligibilityAssessment(eligible=True, blockers=[], uncertainties=[])
+    raw_ai = AIEvaluationResult(
+        eligible=True,
+        match_score=73,
+        priority="medium",
+        experience_match=False,
+        matched_skills=["Python", "LangGraph"],
+        missing_skills=[],
+        mandatory_requirements_met=False,
+        reason="Requires 5 years experience.",
+        recommendation="REVIEW",
+    )
+    reconciled = EligibilityChecker.reconcile_with_ai(precheck, raw_ai)
+    assert reconciled.eligible is False
+    assert reconciled.mandatory_requirements_met is False
+    assert reconciled.recommendation == "SKIP"
+
+
+def test_job_digest_preserves_full_long_description() -> None:
+    from ai.job_analyzer import JobAnalyzer
+
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    prefix = "Company background paragraph. " * 600  # > 18,000 chars
+    tail = "\nRequired Skills: Python, LangGraph, MCP, PostgreSQL, pgvector."
+    job = JobRecord(
+        job_id="long-1",
+        external_id="long-1",
+        title="Applied AI Engineer",
+        company="LongJDCo",
+        location="Bengaluru, India",
+        description=prefix + tail,
+        source="greenhouse",
+        job_url="https://boards.greenhouse.io/long/jobs/1",
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    digest = JobAnalyzer.build_job_digest(job)
+    assert "LangGraph, MCP, PostgreSQL, pgvector." in digest
+    capped = JobAnalyzer.build_job_digest(job, max_description_chars=100)
+    assert "pgvector" not in capped

@@ -139,6 +139,7 @@ def _load_region_relevant_records(
         if ev is not None and (
             not ev.evaluation.eligible
             or not ev.evaluation.experience_match
+            or not ev.evaluation.mandatory_requirements_met
             or ev.evaluation.recommendation == "SKIP"
         ):
             return False, reasons

@@ -39,7 +39,7 @@ class CoverLetterGenerator:
             profile.model_dump(mode="json", exclude={"metadata", "source_resume"}),
             ensure_ascii=False,
         )
-        job_digest = JobAnalyzer.build_job_digest(job, max_description_chars=3500)
+        job_digest = JobAnalyzer.build_job_digest(job)
 
         user_prompt = (
             f"Candidate Profile:\n{profile_json}\n\n"
