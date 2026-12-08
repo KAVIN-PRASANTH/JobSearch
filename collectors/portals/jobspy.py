@@ -447,6 +447,8 @@ class JobSpyCollector:
                 collected_jobs,
                 max_fetches=max(1, settings.linkedin_detail_max_fetches),
             )
+            # Defer un-enriched LinkedIn cards so seen_jobs.json never caches empty shells
+            collected_jobs = [j for j in collected_jobs if (j.description or "").strip()]
 
         duration = round(time.perf_counter() - started_at, 2)
         if not collected_jobs and errors:

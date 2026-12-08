@@ -8,6 +8,7 @@ from models.candidate import CandidateProfile
 from models.evaluation import AIEvaluationResult
 from models.job import JobRecord
 from models.preferences import SearchPreferences
+from processing.normalizer import JobNormalizer
 
 
 @dataclass
@@ -32,12 +33,41 @@ class EligibilityChecker:
         uncertainties: list[str] = []
 
         max_allowed = preferences.experience_max_years
-        if job.experience_min is not None and job.experience_min > max_allowed:
-            blockers.append(
-                f"Requires {job.experience_min}+ yrs experience (candidate has {profile.total_experience_years} yrs)"
+        eff_min = job.experience_min
+        eff_max = job.experience_max
+        eff_pref_min = job.preferred_experience_min
+        if job.description or job.title or job.job_url:
+            ext_min, ext_max, ext_pref_min, _ = JobNormalizer.extract_experience_details(
+                job.description or "",
+                title=job.title or "",
+                job_url=job.job_url or "",
             )
-        elif job.experience_min is None and job.experience_max is None:
+            if ext_min is not None and (eff_min is None or float(ext_min) > float(eff_min)):
+                eff_min = ext_min
+            if eff_max is None and ext_max is not None:
+                eff_max = ext_max
+            if eff_pref_min is None and ext_pref_min is not None:
+                eff_pref_min = ext_pref_min
+
+        if eff_min is None and eff_max is None and eff_pref_min is not None:
+            eff_min = eff_pref_min
+
+        if eff_min is not None and eff_min > max_allowed:
+            blockers.append(
+                f"Requires {eff_min}+ yrs experience (candidate has {profile.total_experience_years} yrs)"
+            )
+        elif eff_min is None and eff_max is None:
             uncertainties.append("Years of experience not explicitly stated")
+
+        if (
+            (job.source or "").strip().lower().startswith("jobspy_")
+            and not (job.description or "").strip()
+            and not job.skills
+            and eff_min is None
+        ):
+            blockers.append(
+                "Missing portal job description; cannot validate experience or skills"
+            )
 
         if job.salary is None:
             uncertainties.append("Compensation not disclosed")

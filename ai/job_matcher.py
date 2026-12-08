@@ -84,6 +84,33 @@ class JobMatcher:
     ) -> EvaluatedJobRecord:
         """Evaluate a single job and validate with Pydantic + weighted scoring."""
         precheck = self.eligibility_checker.precheck(job, profile, preferences)
+        if (
+            not precheck.eligible
+            and not (job.description or "").strip()
+            and not job.skills
+        ):
+            return EvaluatedJobRecord(
+                job_id=job.job_id,
+                title=job.title,
+                company=job.company,
+                location=job.location,
+                source=job.source,
+                job_url=job.job_url,
+                apply_url=job.apply_url,
+                evaluation=AIEvaluationResult(
+                    eligible=False,
+                    match_score=0,
+                    priority="poor",
+                    experience_match=False,
+                    matched_skills=[],
+                    missing_skills=[],
+                    mandatory_requirements_met=False,
+                    uncertainties=precheck.uncertainties or ["Description missing"],
+                    reason="; ".join(precheck.blockers) or "Missing job description.",
+                    recommendation="SKIP",
+                ),
+                evaluated_at=datetime.now(timezone.utc),
+            )
         weights = preferences.scoring_weights
         norm_pct = {k: round(v * 100) for k, v in weights.normalized().items()}
 

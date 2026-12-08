@@ -258,3 +258,108 @@ def test_rule_filter_enforces_24h_portals_72h_career_pages_and_2_5y_limit() -> N
     )
     assert exp_2_4.passed
 
+
+def test_rule_filter_checks_experience_before_skills_and_blocks_senior_levels() -> None:
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    rf = RuleFilter(
+        _strict_prefs(),
+        candidate_skills={"python", "fastapi", "langgraph", "rag"},
+    )
+
+    # Experience rejection triggers BEFORE skill mismatch or skill alignment when min > 2.5
+    exp_before_skill = rf.evaluate(
+        _job(
+            title="Specialist Architect-Free Unconventional Title",
+            description="Requires 4+ years of Go/Rust backend development.",
+            experience_min=4,
+            posted_at=now - timedelta(hours=4),
+        ),
+        reference_time=now,
+    )
+    assert not exp_before_skill.passed
+    assert exp_before_skill.rejected_by == "experience"
+
+    # Unspecified experience with real JD proceeds to skill matching cleanly
+    unspecified_with_skills = rf.evaluate(
+        _job(
+            title="Founding Builder",
+            description="Build agentic RAG pipelines using Python, FastAPI, and LangGraph.",
+            experience_min=None,
+            experience_max=None,
+            posted_at=now - timedelta(hours=4),
+        ),
+        reference_time=now,
+    )
+    assert unspecified_with_skills.passed
+
+    # Stale persisted experience_min=2 is re-checked against stricter 3+ body requirement
+    stale_shadowed = rf.evaluate(
+        _job(
+            title="AI Engineer",
+            description="2-5 yrs overview.\n* Minimum 3 Year(s) of experience is required in Python & LLMs.",
+            experience_min=2,
+            experience_max=5,
+            posted_at=now - timedelta(hours=4),
+        ),
+        reference_time=now,
+    )
+    assert not stale_shadowed.passed
+    assert stale_shadowed.rejected_by == "experience"
+
+    # Seniority titles & levels excluded
+    for bad_title in (
+        "DISTINGUISHED, SOFTWARE ENGINEER",
+        "Software Dev Engineer II",
+        "Machine Learning Engineer III",
+        "Application Software Engineer 2",
+        "ChaiAndCode Hackathon",
+    ):
+        res = rf.evaluate(
+            _job(title=bad_title, posted_at=now - timedelta(hours=2)),
+            reference_time=now,
+        )
+        assert not res.passed and res.rejected_by == "excluded_title", bad_title
+
+    # Blank un-enriched jobspy_linkedin cards must not sneak through without JD
+    blank_li = rf.evaluate(
+        _job(
+            source="jobspy_linkedin",
+            description="",
+            skills=[],
+            experience_min=None,
+            experience_max=None,
+            posted_at=now - timedelta(hours=2),
+        ),
+        reference_time=now,
+    )
+    assert not blank_li.passed
+    assert blank_li.rejected_by == "missing_description"
+
+    # Preferred-only high experience (when JD has zero mandatory range) is still rejected
+    pref_only_6_9 = rf.evaluate(
+        _job(
+            title="Data Scientist",
+            description="Technical Skills\nStrong Python and SQL.\nPreferred Qualifications\n* 6-9 years of experience in data science.",
+            experience_min=None,
+            experience_max=None,
+            posted_at=now - timedelta(hours=2),
+        ),
+        reference_time=now,
+    )
+    assert not pref_only_6_9.passed and pref_only_6_9.rejected_by == "experience"
+
+    # Glued single-line CGI-style Senior Systems Engineer / minimum 3 years still catches >=3y
+    cgi_glued = rf.evaluate(
+        _job(
+            title="Associate Consultant",
+            description="Position: Systems Engineer/Senior Systems EngineerExperience: 3+ yrs Qualification: Bachelor's with minimum 3 years of relevant experience.",
+            experience_min=None,
+            experience_max=None,
+            posted_at=now - timedelta(hours=2),
+        ),
+        reference_time=now,
+    )
+    assert not cgi_glued.passed and cgi_glued.rejected_by == "experience"
+
+
+

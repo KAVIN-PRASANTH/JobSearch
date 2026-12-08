@@ -134,3 +134,80 @@ def test_normalizer_extracts_naukri_url_and_prose_experience_without_false_posit
     )
     assert blurb_job.experience_min is None
 
+
+def test_normalizer_handles_markdown_mandatory_shadowing_and_education_blurs() -> None:
+    normalizer = JobNormalizer("Asia/Kolkata")
+
+    md_bold = normalizer.normalize(
+        RawJob(
+            external_id="md-1",
+            title="Playwright Engineer",
+            company="QuestCo",
+            description="Role: Automation\n**Experience Required:** 6+ years\nEducational Qualification: 15 years full time education.",
+            source="jobspy_naukri",
+            job_url="https://example.com/md-1",
+        )
+    )
+    assert md_bold.experience_min == 6
+
+    glued_md = normalizer.normalize(
+        RawJob(
+            external_id="md-2",
+            title="AI Developer",
+            company="NSR",
+            description="Developer – AI/Generative AI**Experience:** 7+ Years**Work Mode:** Remote",
+            source="jobspy_naukri",
+            job_url="https://example.com/md-2",
+        )
+    )
+    assert glued_md.experience_min == 7
+
+    sticky_pref = normalizer.normalize(
+        RawJob(
+            external_id="md-3",
+            title="Data Scientist",
+            company="Emerson",
+            description="Preferred Qualifications:\nPython knowledge.\n* Minimum 3-5 years of experience in engineering.",
+            source="greenhouse",
+            job_url="https://example.com/md-3",
+        )
+    )
+    assert sticky_pref.experience_min == 3 and sticky_pref.experience_max == 5
+
+    shadowed = normalizer.normalize(
+        RawJob(
+            external_id="md-4",
+            title="AI/ML Engineer (Generative AI, 2-4 yrs)",
+            company="Archer",
+            description="Minimum 3 Year(s) Of Experience Is Required. Educational Qualification: 15 years full time education.",
+            source="jobspy_naukri",
+            job_url="https://example.com/md-4",
+        )
+    )
+    assert shadowed.experience_min == 3
+
+    scada_5 = normalizer.normalize(
+        RawJob(
+            external_id="md-5",
+            title="Platform Engineer",
+            company="DesignGroup",
+            description="* 5+ years of System Integration, SCADA and MES applications.",
+            source="greenhouse",
+            job_url="https://example.com/md-5",
+        )
+    )
+    assert scada_5.experience_min == 5
+
+    edu_only = normalizer.normalize(
+        RawJob(
+            external_id="md-6",
+            title="Software Engineer",
+            company="Accenture",
+            description="15 years full time education is required. Build Python and SQL services.",
+            source="jobspy_naukri",
+            job_url="https://example.com/md-6",
+        )
+    )
+    assert edu_only.experience_min is None
+
+

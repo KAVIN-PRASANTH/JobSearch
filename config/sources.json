@@ -142,7 +142,7 @@
       "naukri": 2.0,
       "linkedin": 7.0
     },
-    "linkedin_detail_max_fetches": 12,
+    "linkedin_detail_max_fetches": 20,
     "hours_old": 24,
     "recovery_hours_old": 36,
     "job_type": "fulltime",

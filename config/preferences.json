@@ -109,7 +109,15 @@
     "VP",
     "Vice President",
     "Head of",
-    "Architect"
+    "Architect",
+    "Distinguished",
+    "Fellow",
+    "Engineering Leader",
+    "Hackathon",
+    "SDE II",
+    "SDE 2",
+    "SDE-2",
+    "SDE-II"
   ],
   "scoring_weights": {
     "technical_skills": 50,

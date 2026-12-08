@@ -51,9 +51,10 @@ _SKILL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("React", re.compile(r"\breact(?:\.js)?\b", re.IGNORECASE)),
 ]
 
+_YR_UNIT = r"(?:years?\s*\(s\)|years?|yrs?\s*\(s\)|yrs?|\byoe\b)"
 _EXP_RANGE_RE = re.compile(
-    r"(?<!\d)(\d{1,2}(?:\.\d+)?)\s*(?:-|to|–|—)\s*(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)(?!\w)"
-    r"|(?:exp(?:erience)?\s*[:\-]\s*)(\d{1,2}(?:\.\d+)?)\s*(?:-|to|–|—)\s*(\d{1,2}(?:\.\d+)?)",
+    rf"(?<!\d)(\d{{1,2}}(?:\.\d+)?)\s*\+?\s*(?:-|to|–|—)\s*(\d{{1,2}}(?:\.\d+)?)\s*\+?\s*{_YR_UNIT}(?!\w)"
+    r"|(?:(?:relevant|work|total)?\s*exp(?:erience)?(?:\s+required)?\s*[:\-]\s*)(\d{1,2}(?:\.\d+)?)\s*(?:-|to|–|—)\s*(\d{1,2}(?:\.\d+)?)",
     re.IGNORECASE,
 )
 _URL_EXP_RANGE_RE = re.compile(
@@ -61,20 +62,39 @@ _URL_EXP_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 _EXP_MIN_CONTEXT_RE = re.compile(
-    r"(?:experience(?:\s+(?:of|in|required))?|exp|minimum(?:\s+of)?|min\.?|at\s+least|requires?|required)\s*[:\-]?\s*"
-    r"(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:or\s+more\s+)?(?:years?|yrs?)(?!\w)"
-    r"|(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+|in\s+|as\s+|with\s+)?"
-    r"(?:[a-z-]+\s+){0,3}?(?:experience|exp)\b"
-    r"|(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)\s+(?:of\s+|in\s+|as\s+|with\s+)?"
-    r"(?:[a-z-]+\s+){0,4}?(?:engineering|development|software|programming|python|ml|ai|sre|devops|platform|infrastructure|backend|frontend|data|building|hands-on|working|industry|professional|production|role|related|field|preferred|desired)\b",
+    rf"(?:(?:minimum(?:\s+of)?|min\.?|at\s+least|requires?|required|more\s+than|above|>=?)\s*(?:years?\s+of\s+)?(?:experience|exp)?\s*(?:of|in|is|are|:|-)?\s*"
+    rf"|(?:relevant\s+|work\s+|total\s+)?exp(?:erience)?(?:\s+(?:of|in|required|level))?\s*[:\-]\s*)"
+    rf"(\d{{1,2}}(?:\.\d+)?)\s*\+?\s*(?:or\s+more\s+)?{_YR_UNIT}(?!\w)"
+    rf"|(?<!\d)(\d{{1,2}}(?:\.\d+)?)\s*\+\s*(?:or\s+more\s+)?{_YR_UNIT}(?:'s?|’)?(?!\w)"
+    rf"|(?<!\d)(\d{{1,2}}(?:\.\d+)?)\s*\+?\s*{_YR_UNIT}(?:'s?|’)?\s+(?:of\s+|in\s+|as\s+|with\s+)?"
+    r"(?:[a-z0-9/-]+\s+){0,4}?(?:experience|exp)\b"
+    r"|(?:relevant\s+|work\s+|total\s+)?exp(?:erience)?(?:\s+(?:required|level))?\s*[:\-]\s*(\d{1,2}(?:\.\d+)?)\s*\+(?!\d)",
     re.IGNORECASE,
 )
 _EXP_TITLE_PLUS_RE = re.compile(
-    r"(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)(?!\w)",
+    rf"(?<!\d)(\d{{1,2}}(?:\.\d+)?)\s*\+\s*{_YR_UNIT}(?!\w)",
     re.IGNORECASE,
 )
 _PREFERRED_CUE_RE = re.compile(
     r"\b(?:preferred|nice to have|good to have|bonus|plus|desired|desirable)\b",
+    re.IGNORECASE,
+)
+_MANDATORY_CUE_RE = re.compile(
+    r"\b(?:minimum|min\.?|at\s+least|must\s+have|required|requires|non[- ]?internship)\b",
+    re.IGNORECASE,
+)
+_NON_EXP_CLAUSE_RE = re.compile(
+    r"\b(?:full[- ]?time\s+education|schooling|formal\s+education|academic\s+study|company\s+growth|savings\s+plan|warranty|lock[- ]?in)\b"
+    r"|\bfounded\s+\d+\s*\+?\s*(?:years?|yrs?)\b"
+    r"|\b\d+\s*\+?\s*(?:years?|yrs?)\s+(?:ago|old|in\s+business|of\s+(?:innovation|excellence|heritage|legacy|growth|service))\b"
+    r"|\b(?:heritage|legacy|history|innovating|innovation|celebrating|averaging)\b[^.;\n]{0,60}\b\d+\s*\+?\s*(?:years?|yrs?)\b"
+    r"|\b(?:brings?|backed\s+by|for|with|over|nearly)\s+(?:nearly\s+|over\s+|more\s+than\s+)?\d+\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:innovation|heritage|legacy|trusted|experience\s+delivering|we'?ve|we\s+have|to\s+create|as\s+an\s+engineering)\b"
+    r"|\bin\s+\d+\s*(?:-|to|–|—)\s*\d+\s*(?:years?|yrs?)\b",
+    re.IGNORECASE,
+)
+_EXCLUDED_TRACK_LINE_RE = re.compile(
+    r"(?:^\s*(?:senior|sr\.?|staff|principal|lead|manager|director|architect)\s+(?:software|ml|ai|python|data|backend|frontend|full[- ]?stack)?\s*(?:engineer|developer|scientist)\s*[:\-–—]\s*\d+\s*[\+\-]"
+    r"|^\s*\d+\s*(?:-|to|–|—|\+)\s*(?:\d+\s*)?(?:years?|yrs?)\s*[–—\-:]+\s*(?:senior|sr\.?|staff|principal|lead|manager|director|architect)\b)",
     re.IGNORECASE,
 )
 _WORKDAY_DAYS_AGO_RE = re.compile(r"posted\s+(\d+)\+?\s+days?\s+ago", re.IGNORECASE)
@@ -251,15 +271,31 @@ class JobNormalizer:
             return int(f) if f.is_integer() else f
 
         def _is_preferred_line(line: str) -> bool:
+            if _MANDATORY_CUE_RE.search(line):
+                return False
             return bool(_PREFERRED_CUE_RE.search(line))
 
+        def _clean_exp_clause(text: str) -> str:
+            # Strip markdown markers and split glued section labels like 'DeveloperExperience: 1 to 4'
+            cleaned = re.sub(r"[*_`]+", " ", text)
+            cleaned = re.sub(
+                r"([a-z\)])(?=(?:experience|required|qualification|position|category)\b)",
+                r"\1 ",
+                cleaned,
+                flags=re.IGNORECASE,
+            )
+            return re.sub(r"\s+", " ", cleaned).strip()
+
         # Scan sentence/clause-by-sentence so preferred clauses don't mask mandatory bounds.
+        mand_min_candidates: list[int | float] = []
         if description:
             in_preferred_section = False
             for raw_line in description.splitlines():
                 for clause in re.split(r"(?<=[.;])\s+", raw_line.strip()):
-                    line = clause.strip()
+                    line = _clean_exp_clause(clause)
                     if not line:
+                        continue
+                    if _EXCLUDED_TRACK_LINE_RE.search(line):
                         continue
                     low_line = line.lower()
                     if any(
@@ -276,16 +312,26 @@ class JobNormalizer:
                         hdr in low_line
                         for hdr in (
                             "minimum qualifications",
+                            "basic qualifications",
                             "required qualifications",
+                            "core requirements",
+                            "key qualifications",
                             "requirements",
                             "must have",
                             "what you'll bring",
                             "what we're looking for",
+                            "what you need",
+                            "eligibility",
+                            "qualifications",
                         )
                     ):
                         in_preferred_section = False
 
-                    is_pref = in_preferred_section or _is_preferred_line(line)
+                    if _NON_EXP_CLAUSE_RE.search(line):
+                        continue
+
+                    has_mandatory_cue = bool(_MANDATORY_CUE_RE.search(line))
+                    is_pref = False if has_mandatory_cue else (in_preferred_section or _is_preferred_line(line))
 
                     range_m = _EXP_RANGE_RE.search(line)
                     if range_m:
@@ -296,42 +342,54 @@ class JobNormalizer:
                             if 0 <= float(lo) <= float(hi) <= 20:
                                 if is_pref and pref_min is None:
                                     pref_min, pref_max = lo, hi
-                                elif not is_pref and mand_min is None:
-                                    mand_min, mand_max = lo, hi
+                                elif not is_pref:
+                                    mand_min_candidates.append(lo)
+                                    if mand_min is None:
+                                        mand_min, mand_max = lo, hi
                                 continue
 
                     ctx_m = _EXP_MIN_CONTEXT_RE.search(line)
                     if ctx_m:
-                        val_str = ctx_m.group(1) or ctx_m.group(2) or ctx_m.group(3)
+                        val_str = ctx_m.group(1) or ctx_m.group(2) or ctx_m.group(3) or ctx_m.group(4)
                         if val_str is not None:
                             lo = _num(val_str)
                             if 0 <= float(lo) <= 20:
                                 if is_pref and pref_min is None:
                                     pref_min = lo
-                                elif not is_pref and mand_min is None:
-                                    mand_min = lo
+                                elif not is_pref:
+                                    mand_min_candidates.append(lo)
+                                    if mand_min is None:
+                                        mand_min = lo
 
-        if mand_min is None and title:
-            for match in _EXP_RANGE_RE.finditer(title):
+        if mand_min_candidates:
+            strictest_min = max(mand_min_candidates, key=float)
+            mand_min = strictest_min
+            if mand_max is not None and float(mand_max) < float(strictest_min):
+                mand_max = None
+
+        if title:
+            clean_title = _clean_exp_clause(title)
+            for match in _EXP_RANGE_RE.finditer(clean_title):
                 lo_s = match.group(1) or match.group(3)
                 hi_s = match.group(2) or match.group(4)
                 if lo_s is not None and hi_s is not None:
                     lo, hi = _num(lo_s), _num(hi_s)
                     if 0 <= float(lo) <= float(hi) <= 20:
-                        mand_min, mand_max = lo, hi
+                        if mand_min is None or float(lo) > float(mand_min):
+                            mand_min, mand_max = lo, hi
                         break
-            if mand_min is None:
-                title_match = _EXP_TITLE_PLUS_RE.search(title)
+            else:
+                title_match = _EXP_TITLE_PLUS_RE.search(clean_title)
                 if title_match:
                     lo = _num(title_match.group(1))
-                    if 0 <= float(lo) <= 20:
+                    if 0 <= float(lo) <= 20 and (mand_min is None or float(lo) > float(mand_min)):
                         mand_min = lo
 
-        if mand_min is None and job_url:
+        if job_url:
             url_m = _URL_EXP_RANGE_RE.search(job_url)
             if url_m:
                 lo, hi = _num(url_m.group(1)), _num(url_m.group(2))
-                if 0 <= float(lo) <= float(hi) <= 25:
+                if 0 <= float(lo) <= float(hi) <= 25 and (mand_min is None or float(lo) > float(mand_min)):
                     mand_min, mand_max = lo, hi
 
         return mand_min, mand_max, pref_min, pref_max

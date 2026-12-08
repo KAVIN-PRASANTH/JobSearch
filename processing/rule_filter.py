@@ -58,6 +58,14 @@ _NON_TECH_ROLE_RE = re.compile(
 # Compatibility alias for existing callers/tests importing _NON_CODING_ENGINEER_RE.
 _NON_CODING_ENGINEER_RE = _NON_TECH_ROLE_RE
 
+_EXCLUDED_SENIORITY_RE = re.compile(
+    r"(?:\b(?:distinguished|fellow|engineering\s+leader|hackathon)\b"
+    r"|\b(?:sde|mts|swe)[-\s]*(?:ii|iii|iv|v|2|3|4|5)\b"
+    r"|\b(?:engineer|developer|scientist|analyst|programmer|researcher|specialist|consultant)\b[\s,\-\(\[]*(?:ii|iii|iv|v|2|3|4|5|4a)\b(?!\s*(?:years?|yrs?|[-–—]|to\b))"
+    r"|(?<!\w)(?:p[3-6]|l[5-8])(?!\w))",
+    re.IGNORECASE,
+)
+
 _GENERIC_SKILL_MATCH_EXCLUDE = {
     "api",
     "apis",
@@ -205,7 +213,7 @@ class RuleFilter:
                 )
             reasons.append(f"Employment type: {job.employment_type}")
 
-        # 2. Seniority / excluded title keywords.
+        # 2. Seniority / excluded title keywords & level suffixes.
         for pattern in self._excluded_patterns:
             if pattern.search(job.title):
                 return FilterDecision(
@@ -213,8 +221,41 @@ class RuleFilter:
                     rejected_by="excluded_title",
                     reasons=[f"Title matched excluded keyword ({pattern.pattern})"],
                 )
+        sen_m = _EXCLUDED_SENIORITY_RE.search(job.title or "")
+        if sen_m:
+            return FilterDecision(
+                passed=False,
+                rejected_by="excluded_title",
+                reasons=[f"Title indicates senior/mid level ({sen_m.group(0).strip()})"],
+            )
 
-        # 3. Role relevance + resume primary-stack alignment check (skill-first).
+        # 3. Unfetched portal descriptions cannot validate experience or skills.
+        if (
+            (job.source or "").strip().lower().startswith("jobspy_")
+            and not (job.description or "").strip()
+            and not job.skills
+            and job.experience_min is None
+            and job.experience_max is None
+        ):
+            return FilterDecision(
+                passed=False,
+                rejected_by="missing_description",
+                reasons=["Missing portal job description (cannot validate experience or skills)"],
+            )
+
+        # 4. Experience validation BEFORE skill matching (keep unspecified only when JD exists).
+        exp_ok, exp_reason, exp_warning = self._matches_experience(job)
+        if not exp_ok:
+            return FilterDecision(
+                passed=False,
+                rejected_by="experience",
+                reasons=[exp_reason],
+            )
+        reasons.append(exp_reason)
+        if exp_warning:
+            warnings.append(exp_warning)
+
+        # 5. Role relevance + resume primary-stack alignment check (skill-first).
         role_match = self._matches_target_role(job)
         if not role_match:
             return FilterDecision(
@@ -232,7 +273,7 @@ class RuleFilter:
                 reasons=[stack_reason or "Title stack misaligned with resume skills"],
             )
 
-        # 4. Location & remote India check.
+        # 6. Location & remote India check.
         loc_ok, loc_reason = self._matches_location(job)
         if not loc_ok:
             return FilterDecision(
@@ -242,19 +283,7 @@ class RuleFilter:
             )
         reasons.append(loc_reason)
 
-        # 5. Experience check (keep unspecified per Section 7).
-        exp_ok, exp_reason, exp_warning = self._matches_experience(job)
-        if not exp_ok:
-            return FilterDecision(
-                passed=False,
-                rejected_by="experience",
-                reasons=[exp_reason],
-            )
-        reasons.append(exp_reason)
-        if exp_warning:
-            warnings.append(exp_warning)
-
-        # 6. Freshness check (24h default for portals, up to 72h for career pages).
+        # 7. Freshness check (24h default for portals, up to 72h for career pages).
         is_career_page = job.source.lower() in _CAREER_PAGE_SOURCES
         max_age_hours = (
             self.preferences.freshness_hours_career_pages
@@ -311,7 +340,7 @@ class RuleFilter:
         lower = title.lower()
         if re.search(r"\b(?:forward\s+deployed|member\s+of\s+technical\s+staff|\bmts\b)\b", lower):
             return "Forward Deployed / Technical Staff"
-        if re.search(r"\bsde[- ]?(?:1|i|2|ii)?\b", lower):
+        if re.search(r"\bsde[- ]?(?:1|i)?\b", lower):
             return "SDE role pattern"
         if "graduate engineer trainee" in lower or (
             re.search(r"\bget\b", lower) and "engineer" in lower
@@ -451,12 +480,29 @@ class RuleFilter:
     ) -> tuple[bool, str, str | None]:
         exp_min = job.experience_min
         exp_max = job.experience_max
-        if exp_min is None and exp_max is None and (job.description or job.title or job.job_url):
-            exp_min, exp_max, _, _ = JobNormalizer.extract_experience_details(
+        eff_pref_min = job.preferred_experience_min
+        eff_pref_max = job.preferred_experience_max
+        if job.description or job.title or job.job_url:
+            ext_min, ext_max, ext_pref_min, ext_pref_max = JobNormalizer.extract_experience_details(
                 job.description or "",
                 title=job.title or "",
                 job_url=job.job_url or "",
             )
+            if ext_min is not None and (exp_min is None or float(ext_min) > float(exp_min)):
+                exp_min = ext_min
+            if exp_max is None and ext_max is not None:
+                exp_max = ext_max
+            if exp_min is not None and exp_max is not None and float(exp_max) < float(exp_min):
+                exp_max = None
+            if eff_pref_min is None and ext_pref_min is not None:
+                eff_pref_min = ext_pref_min
+            if eff_pref_max is None and ext_pref_max is not None:
+                eff_pref_max = ext_pref_max
+
+        # When NO mandatory range exists anywhere in the JD, validate the only stated experience bar even if under a "Preferred" section.
+        if exp_min is None and exp_max is None and eff_pref_min is not None:
+            exp_min = eff_pref_min
+            exp_max = eff_pref_max
 
         if exp_min is None and exp_max is None:
             if self.preferences.keep_unspecified_experience:

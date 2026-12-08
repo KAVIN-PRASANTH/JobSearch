@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 
 _SENIOR_SKIP_PATTERN = re.compile(
-    r"\b(?:senior|sr\.?|staff|principal|lead|manager|director|vp|vice president|head of|architect)\b",
+    r"(?:\b(?:senior|sr\.?|staff|principal|lead|manager|director|vp|vice president|head of|architect|distinguished|fellow|engineering leader|hackathon)\b"
+    r"|\b(?:sde|mts|swe)[-\s]*(?:ii|iii|iv|v|2|3|4|5)\b"
+    r"|\b(?:engineer|developer|scientist|analyst|programmer|researcher|specialist|consultant)\b[\s,\-\(\[]*(?:ii|iii|iv|v|2|3|4|5|4a)\b(?!\s*(?:years?|yrs?|[-–—]|to\b))"
+    r"|(?<!\w)(?:p[3-6]|l[5-8])(?!\w))",
     re.IGNORECASE,
 )
 
