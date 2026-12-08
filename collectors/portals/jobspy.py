@@ -273,6 +273,7 @@ class JobSpyCollector:
         errors: list[str] = []
         query_stats: list[dict[str, Any]] = []
         consecutive_rate_limits = 0
+        total_rate_limits = 0
         http_requests = 0
 
         full_plan = self._build_search_plan(
@@ -291,8 +292,8 @@ class JobSpyCollector:
 
         stop_loop = False
         for query, location, is_remote_flag in plan:
-            if stop_loop or consecutive_rate_limits >= 2:
-                if consecutive_rate_limits >= 2:
+            if stop_loop or consecutive_rate_limits >= 2 or total_rate_limits >= 2:
+                if consecutive_rate_limits >= 2 or total_rate_limits >= 2:
                     logger.warning(
                         "JobSpy stopping remaining %s queries for this cycle after rate-limit signals.",
                         site_low,
@@ -317,7 +318,7 @@ class JobSpyCollector:
             )
 
             for page_idx in range(max_pages):
-                if stop_loop or consecutive_rate_limits >= 2:
+                if stop_loop or consecutive_rate_limits >= 2 or total_rate_limits >= 2:
                     break
                 if (time.perf_counter() - started_at) >= max(15.0, effective_timeout - 25.0):
                     break
@@ -376,6 +377,13 @@ class JobSpyCollector:
                             for code in ("429", "406", "403", "recaptcha", "blocked", "too many requests")
                         ):
                             consecutive_rate_limits += 1
+                            total_rate_limits += 1
+                            if (
+                                self._scrape_fn is None
+                                and consecutive_rate_limits < 2
+                                and total_rate_limits < 2
+                            ):
+                                time.sleep(max(delay_seconds * 2.0, 5.0))
                             break
                     else:
                         consecutive_rate_limits = 0
@@ -404,9 +412,16 @@ class JobSpyCollector:
                     last_site_err = err_str
                     if any(
                         code in err_str.lower()
-                        for code in ("429", "406", "recaptcha", "blocked", "too many requests")
+                        for code in ("429", "406", "403", "recaptcha", "blocked", "too many requests")
                     ):
                         consecutive_rate_limits += 1
+                        total_rate_limits += 1
+                        if (
+                            self._scrape_fn is None
+                            and consecutive_rate_limits < 2
+                            and total_rate_limits < 2
+                        ):
+                            time.sleep(max(delay_seconds * 2.0, 5.0))
                     break
 
             query_stats.append(
@@ -457,7 +472,7 @@ class JobSpyCollector:
 
     @staticmethod
     def _enrich_linkedin_descriptions(
-        jobs: list[RawJob], max_fetches: int = 10
+        jobs: list[RawJob], max_fetches: int = 10, detail_delay: float = 0.8
     ) -> int:
         """Selectively fetch LinkedIn guest job descriptions only for unseen non-senior roles."""
         fetched = 0
@@ -483,7 +498,7 @@ class JobSpyCollector:
                     resp = client.get(
                         f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{raw_id}"
                     )
-                    if resp.status_code == 429:
+                    if resp.status_code in (403, 429):
                         break
                     if resp.status_code == 200 and resp.text:
                         soup = BeautifulSoup(resp.text, "html.parser")
@@ -492,6 +507,8 @@ class JobSpyCollector:
                         )
                         if desc_el:
                             job.description = desc_el.get_text(" ", strip=True)
+                    if detail_delay > 0:
+                        time.sleep(detail_delay)
                 except Exception:
                     continue
         return fetched

@@ -168,6 +168,44 @@ async def test_jobspy_collector_dedups_known_ids_and_tracks_telemetry() -> None:
 
 
 @pytest.mark.asyncio
+async def test_jobspy_stops_after_non_consecutive_rate_limits() -> None:
+    calls: list[str] = []
+
+    def mixed_scrape(**kwargs):
+        calls.append(kwargs["search_term"])
+        idx = len(calls)
+        if idx == 1:
+            df = pd.DataFrame()
+            df.attrs["errors"] = {"glassdoor": "response status code 403 (blocked: use a proxy)"}
+            return df
+        if idx == 2:
+            return pd.DataFrame()
+        if idx == 3:
+            raise RuntimeError("response status code 403 (blocked: use a proxy)")
+        return pd.DataFrame()
+
+    collector = JobSpyCollector(scrape_fn=mixed_scrape)
+    settings = JobSpySourceSettings(
+        sites=["glassdoor"],
+        boolean_query_groups=[
+            '("AI Engineer")',
+            '("ML Engineer")',
+            '("GenAI Engineer")',
+            '("Python Developer")',
+        ],
+        boolean_supported_sites=["glassdoor"],
+        locations=["Bengaluru, Karnataka"],
+        include_remote_india_search=False,
+        max_queries_per_cycle_per_site={"glassdoor": 4},
+        fetch_description=False,
+    )
+    out = await collector.collect(settings)
+    assert len(out) == 1
+    assert not out[0].ok and "403" in (out[0].error or "")
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
 async def test_rippling_smartrecruiters_prefetch_dedup_and_portal_ats() -> None:
     detail_calls: list[str] = []
 

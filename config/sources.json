@@ -93,10 +93,6 @@
       "Bengaluru, Karnataka",
       "Chennai, Tamil Nadu",
       "Coimbatore, Tamil Nadu",
-      "Madurai, Tamil Nadu",
-      "Tiruchirappalli, Tamil Nadu",
-      "Hosur, Tamil Nadu",
-      "Salem, Tamil Nadu",
       "Tamil Nadu"
     ],
     "include_remote_india_search": true,
@@ -111,7 +107,7 @@
       "Singapore",
       "Australia"
     ],
-    "global_remote_query_limit": 3,
+    "global_remote_query_limit": 2,
     "country_indeed": "India",
     "results_wanted": 35,
     "results_wanted_per_site": {
@@ -122,8 +118,8 @@
     },
     "max_pages_per_query": 2,
     "max_pages_per_site": {
-      "indeed": 3,
-      "glassdoor": 2,
+      "indeed": 2,
+      "glassdoor": 1,
       "naukri": 1,
       "linkedin": 1
     },
@@ -135,18 +131,18 @@
       "linkedin": 150
     },
     "max_queries_per_cycle_per_site": {
-      "indeed": 36,
-      "glassdoor": 36,
+      "indeed": 12,
+      "glassdoor": 4,
       "naukri": 8,
-      "linkedin": 4
+      "linkedin": 3
     },
     "inter_query_delay_seconds_per_site": {
-      "indeed": 0.6,
-      "glassdoor": 0.6,
-      "naukri": 2.5,
-      "linkedin": 6.0
+      "indeed": 2.0,
+      "glassdoor": 3.0,
+      "naukri": 2.0,
+      "linkedin": 7.0
     },
-    "linkedin_detail_max_fetches": 25,
+    "linkedin_detail_max_fetches": 12,
     "hours_old": 24,
     "recovery_hours_old": 36,
     "job_type": "fulltime",
@@ -206,10 +202,10 @@
   },
   "scheduler": {
     "high_priority_interval_seconds": 180,
-    "standard_interval_seconds": 900,
+    "standard_interval_seconds": 600,
     "fast_feeds_interval_seconds": 180,
     "email_alerts_interval_seconds": 300,
-    "portals_interval_seconds": 1800,
+    "portals_interval_seconds": 600,
     "discovery_interval_seconds": 86400,
     "closed_check_interval_seconds": 86400,
     "backup_interval_seconds": 86400,
