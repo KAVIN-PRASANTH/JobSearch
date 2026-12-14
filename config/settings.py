@@ -43,7 +43,18 @@ class Settings(BaseSettings):
         default="https://integrate.api.nvidia.com/v1", alias="NVIDIA_BASE_URL"
     )
     nvidia_model: str = Field(
-        default="nvidia/nemotron-3.5-bolt-e4b", alias="NVIDIA_MODEL"
+        default="nvidia/nemotron-3.5-super-vl-120b-a12b", alias="NVIDIA_MODEL"
+    )
+    nvidia_fallback_model: str | None = Field(
+        default="nvidia/nemotron-3-ultra-550b-a55b", alias="NVIDIA_FALLBACK_MODEL"
+    )
+    nvidia_fallback_models: list[str] = Field(
+        default_factory=lambda: [
+            "nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+            "poolside/laguna-xs-2.1",
+            "minimaxai/minimax-m3.1-flash",
+        ]
     )
     nvidia_reasoning_effort: str | None = Field(
         default=None, alias="NVIDIA_REASONING_EFFORT"

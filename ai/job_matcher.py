@@ -126,39 +126,66 @@ class JobMatcher:
         )
 
         is_abroad = region == "abroad"
-        effective_profile = (
-            profile.model_copy(
-                update={
-                    "preferred_locations": [
+        merged_roles = list(
+            dict.fromkeys([*profile.target_roles, *preferences.target_roles])
+        )
+        india_locations = list(
+            dict.fromkeys(
+                [
+                    "Bengaluru / Bangalore (KA, India, Karnataka)",
+                    "Chennai / Coimbatore / Tamil Nadu (TN, India)",
+                    *preferences.primary_locations,
+                    *preferences.additional_locations,
+                ]
+            )
+        )
+        effective_profile = profile.model_copy(
+            update={
+                "target_roles": merged_roles,
+                "preferred_locations": (
+                    [
                         "Global Remote",
                         "International (Open to Relocation / Visa Sponsorship)",
                     ]
-                }
-            )
-            if is_abroad
-            else profile
+                    if is_abroad
+                    else india_locations
+                ),
+            }
         )
         profile_json = json.dumps(
             effective_profile.model_dump(mode="json", exclude={"metadata", "source_resume"}),
             ensure_ascii=False,
+        )
+        exp_rule = (
+            f"Candidate has {profile.total_experience_years} yrs; eligible if minimum required experience <= "
+            f"{preferences.experience_max_years} yrs (including 0-2, 1-2, 1+, 2+, 2-5). Reject ONLY if min > "
+            f"{preferences.experience_max_years} yrs."
         )
         prefs_payload = (
             {
                 "search_region": "abroad",
                 "experience_preferred_years": f"{preferences.experience_min_years}-{preferences.preferred_experience_max_years}",
                 "experience_max_years": preferences.experience_max_years,
+                "experience_rule": exp_rule,
                 "preferred_locations": ["Global Remote", "International"],
-                "target_roles": preferences.target_roles,
+                "target_roles": merged_roles,
             }
             if is_abroad
             else {
                 "search_region": "india",
                 "experience_preferred_years": f"{preferences.experience_min_years}-{preferences.preferred_experience_max_years}",
                 "experience_max_years": preferences.experience_max_years,
+                "experience_rule": exp_rule,
+                "accepted_work_modes": ["Onsite", "Hybrid", "Remote"],
                 "primary_locations": preferences.primary_locations,
                 "additional_locations": preferences.additional_locations,
+                "location_policy": (
+                    "All listed locations including Bengaluru / Bangalore / Karnataka / KA, India and "
+                    "Chennai / Coimbatore / Tamil Nadu / TN, India are valid for Onsite, Hybrid, and Remote work. "
+                    "Never reject an Onsite/In-person job in Bengaluru or Tamil Nadu."
+                ),
                 "expected_salary_lpa": f"{preferences.expected_salary_lpa_min}-{preferences.expected_salary_lpa_max}",
-                "target_roles": preferences.target_roles,
+                "target_roles": merged_roles,
             }
         )
         prefs_json = json.dumps(prefs_payload, ensure_ascii=False)

@@ -189,10 +189,15 @@ class JobHunterEngine:
             config_dir=settings.config_dir,
             backups_dir=settings.backups_dir,
         )
+        fallbacks = [
+            *( [settings.nvidia_fallback_model] if settings.nvidia_fallback_model else [] ),
+            *settings.nvidia_fallback_models,
+        ]
         self.nvidia_client = NvidiaAIClient(
             api_key=settings.nvidia_api_key,
             base_url=settings.nvidia_base_url,
             model=settings.nvidia_model,
+            fallback_models=fallbacks,
             reasoning_effort=settings.nvidia_reasoning_effort,
         )
         self.resume_parser = ResumeParser(
@@ -250,7 +255,19 @@ class JobHunterEngine:
         err = str(state_entry.get("last_error") or "").lower()
         if not any(
             tok in err
-            for tok in ("429", "406", "rate limit", "rate-limit", "recaptcha", "blocked", "too many requests")
+            for tok in (
+                "429",
+                "406",
+                "403",
+                "404",
+                "forbidden",
+                "not found",
+                "rate limit",
+                "rate-limit",
+                "recaptcha",
+                "blocked",
+                "too many requests",
+            )
         ):
             return False
         raw_ts = state_entry.get("last_run_at")

@@ -101,17 +101,18 @@ class WorkdayCollector(BaseCollector):
                 duration_seconds=round(time.monotonic() - started, 3),
             )
         except Exception as exc:
+            err_msg = str(exc).strip() or type(exc).__name__
             logger.warning(
                 "Workday collection failed for %s (%s): %s",
                 company.company,
                 company.board_token,
-                exc,
+                err_msg,
             )
             return CollectionOutcome(
                 source_key=source_key,
                 source_name=self.source_name,
                 target_name=company.company,
-                error=str(exc),
+                error=err_msg,
                 http_requests=max(1, http_requests),
                 duration_seconds=round(time.monotonic() - started, 3),
             )

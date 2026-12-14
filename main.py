@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import socket
 import sys
 from typing import Any
 
@@ -149,9 +150,24 @@ async def run_headless_daemon(settings: Settings) -> None:
         scheduler.stop()
 
 
-def run_with_dashboard(settings: Settings) -> None:
+def _is_port_in_use(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex((host, port)) == 0
+
+
+def run_with_dashboard(settings: Settings) -> int:
     """Start continuous scheduler + FastAPI/React local dashboard server."""
     console = get_console()
+    if _is_port_in_use(settings.dashboard_host, settings.dashboard_port):
+        msg = (
+            f"Dashboard port {settings.dashboard_port} on {settings.dashboard_host} is already in use. "
+            f"Stop the existing main.py process first or open http://{settings.dashboard_host}:{settings.dashboard_port}"
+        )
+        logger.error(msg)
+        console.print(f"[bold red]Error:[/bold red] {msg}")
+        return 1
+
     engine = JobHunterEngine(settings)
     scheduler = JobHunterScheduler(engine)
     _print_startup_banner(console, engine, settings)
@@ -166,6 +182,7 @@ def run_with_dashboard(settings: Settings) -> None:
         port=settings.dashboard_port,
         log_level=settings.log_level.lower(),
     )
+    return 0
 
 
 def _print_startup_banner(
@@ -304,8 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(run_headless_daemon(settings))
         return 0
 
-    run_with_dashboard(settings)
-    return 0
+    return run_with_dashboard(settings)
 
 
 if __name__ == "__main__":
