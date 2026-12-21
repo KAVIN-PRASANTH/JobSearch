@@ -65,6 +65,15 @@ def create_app(
     )
     app.include_router(whatsapp_router, prefix="/api/whatsapp", tags=["whatsapp"])
 
+    @app.get("/api/health", tags=["system"])
+    async def health_check() -> dict[str, str]:
+        """Lightweight liveness probe returning immediately without disk I/O."""
+        return {
+            "status": "ok",
+            "app": engine.settings.app_name,
+            "version": engine.settings.version,
+        }
+
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> Response:
         svg = (

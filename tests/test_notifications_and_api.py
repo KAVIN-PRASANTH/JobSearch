@@ -184,6 +184,10 @@ def test_backup_manager_rotation_and_fastapi_endpoints(tmp_path: Path) -> None:
     app = create_app(engine)
 
     with TestClient(app) as client:
+        hlth = client.get("/api/health")
+        assert hlth.status_code == 200
+        assert hlth.json()["status"] == "ok"
+
         ov = client.get("/api/system/overview")
         assert ov.status_code == 200
         assert ov.json()["status"] == "running"

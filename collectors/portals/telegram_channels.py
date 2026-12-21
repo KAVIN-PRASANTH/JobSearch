@@ -47,10 +47,14 @@ def _clean_line(line: str) -> str:
 
 
 class TelegramChannelsCollector:
-    """Collects public job postings from configured t.me/s/{channel} pages."""
+    """Collects public job postings from configured t.me/telegram.me preview pages."""
 
     source_name = "telegram"
     BASE_URL = "https://t.me/s/{channel}"
+    FALLBACK_URLS: tuple[str, ...] = ("https://telegram.me/s/{channel}",)
+
+    def __init__(self) -> None:
+        self._prefer_fallback = False
 
     async def collect(
         self,
@@ -73,31 +77,47 @@ class TelegramChannelsCollector:
         rate_limiter: DomainRateLimiter | None,
     ) -> CollectionOutcome:
         started = time.monotonic()
-        url = self.BASE_URL.format(channel=channel)
         source_key = f"telegram:{channel}"
-        try:
-            html_text, _ = await fetch_text_with_retry(
-                client, url, rate_limiter=rate_limiter, max_attempts=2
-            )
-            jobs = self._parse_channel_html(html_text, channel)
-            return CollectionOutcome(
-                source_key=source_key,
-                source_name=self.source_name,
-                target_name=f"@{channel}",
-                jobs=jobs,
-                http_requests=1,
-                duration_seconds=round(time.monotonic() - started, 3),
-            )
-        except Exception as exc:
-            logger.warning("Telegram channel collection failed for @%s: %s", channel, exc)
-            return CollectionOutcome(
-                source_key=source_key,
-                source_name=self.source_name,
-                target_name=f"@{channel}",
-                error=str(exc),
-                http_requests=1,
-                duration_seconds=round(time.monotonic() - started, 3),
-            )
+        templates = (
+            [*self.FALLBACK_URLS, self.BASE_URL]
+            if self._prefer_fallback
+            else [self.BASE_URL, *self.FALLBACK_URLS]
+        )
+        http_requests = 0
+        last_exc: Exception | None = None
+        for idx, tmpl in enumerate(templates):
+            url = tmpl.format(channel=channel)
+            http_requests += 1
+            try:
+                html_text, _ = await fetch_text_with_retry(
+                    client,
+                    url,
+                    rate_limiter=rate_limiter,
+                    max_attempts=1 if idx < len(templates) - 1 else 2,
+                )
+                if idx > 0 and "telegram.me" in url:
+                    self._prefer_fallback = True
+                jobs = self._parse_channel_html(html_text, channel)
+                return CollectionOutcome(
+                    source_key=source_key,
+                    source_name=self.source_name,
+                    target_name=f"@{channel}",
+                    jobs=jobs,
+                    http_requests=http_requests,
+                    duration_seconds=round(time.monotonic() - started, 3),
+                )
+            except Exception as exc:
+                last_exc = exc
+
+        logger.warning("Telegram channel collection failed for @%s: %s", channel, last_exc)
+        return CollectionOutcome(
+            source_key=source_key,
+            source_name=self.source_name,
+            target_name=f"@{channel}",
+            error=str(last_exc),
+            http_requests=max(1, http_requests),
+            duration_seconds=round(time.monotonic() - started, 3),
+        )
 
     def _parse_channel_html(self, html_text: str, channel: str) -> list[RawJob]:
         soup = BeautifulSoup(html_text, "html.parser")
@@ -122,6 +142,7 @@ class TelegramChannelsCollector:
                 if (
                     href.startswith("http")
                     and "t.me/" not in low
+                    and "telegram.me/" not in low
                     and "whatsapp.com" not in low
                     and "chat.whatsapp" not in low
                 ):

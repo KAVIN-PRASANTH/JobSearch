@@ -56,7 +56,15 @@ class UnstopCollector:
         jobs: list[RawJob] = []
         seen_ids: set[str] = set()
         http_requests = 0
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) JobHunter/1.0"}
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json, text/plain, */*",
+            "Referer": "https://unstop.com/jobs",
+            "Origin": "https://unstop.com",
+        }
 
         try:
             queries: list[tuple[str, str | None]] = []

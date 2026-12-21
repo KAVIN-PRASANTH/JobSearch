@@ -2002,3 +2002,55 @@ async def test_tn_bengaluru_global_remote_etag_streaming_and_collectors(
     engine.unsubscribe_events(q)
 
 
+@pytest.mark.asyncio
+async def test_telegram_dns_fallback_to_telegram_me_and_unstop_headers() -> None:
+    seen_urls: list[str] = []
+    unstop_headers: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen_urls.append(url)
+        if "t.me/" in url:
+            raise httpx.ConnectError("[Errno 11001] getaddrinfo failed", request=request)
+        if "telegram.me/s/" in url:
+            return httpx.Response(
+                200,
+                text="""
+                <div class="tgme_widget_message" data-post="chan/1">
+                  <div class="tgme_widget_message_text">
+                    Role: AI Engineer<br/>
+                    Company: MirrorCo<br/>
+                    Location: Bengaluru<br/>
+                    Apply: <a href="https://mirror.example/jobs/1">https://mirror.example/jobs/1</a>
+                  </div>
+                  <time datetime="2026-12-20T10:00:00+00:00"></time>
+                </div>
+                """,
+            )
+        if "unstop.com" in url:
+            unstop_headers.update({k.lower(): v for k, v in request.headers.items()})
+            return httpx.Response(200, json={"data": {"data": []}})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        tg = await TelegramChannelsCollector().collect(["chan1", "chan2"], client)
+        uns = await UnstopCollector().collect(
+            client, opportunities=("jobs",), search_terms=("python",), pages=1
+        )
+
+    assert len(tg) == 2
+    assert tg[0].ok and tg[0].jobs[0].company == "MirrorCo"
+    assert tg[1].ok and len(tg[1].jobs) == 1
+    # Second channel goes straight to telegram.me once fallback succeeds
+    assert seen_urls == [
+        "https://t.me/s/chan1",
+        "https://telegram.me/s/chan1",
+        "https://telegram.me/s/chan2",
+        "https://unstop.com/api/public/opportunity/search-result?opportunity=jobs&per_page=40&page=1&oppstatus=open&searchTerm=python",
+    ]
+    assert uns.ok
+    assert "chrome/" in unstop_headers.get("user-agent", "").lower()
+    assert unstop_headers.get("referer") == "https://unstop.com/jobs"
+
+
+

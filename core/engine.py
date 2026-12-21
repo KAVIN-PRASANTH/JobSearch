@@ -865,7 +865,11 @@ class JobHunterEngine:
                         collection_tasks.append(
                             PythonOrgCollector().collect(client, rate_limiter)
                         )
-                    if agg.unstop_enabled:
+                    if agg.unstop_enabled and not self._in_rate_limit_cooldown(
+                        state_snapshot.get("aggregator:unstop"),
+                        now=cycle_started,
+                        cooldown_seconds=1800,
+                    ):
                         collection_tasks.append(
                             UnstopCollector().collect(client, rate_limiter)
                         )
