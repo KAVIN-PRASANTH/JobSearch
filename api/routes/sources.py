@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from typing import Any
 
@@ -18,7 +19,7 @@ router = APIRouter()
 async def get_sources_health(request: Request) -> dict[str, Any]:
     engine: JobHunterEngine = request.app.state.engine
     raw_states = engine.state_manager.get_all()
-    companies = load_companies(engine.settings.companies_file)
+    companies = await asyncio.to_thread(load_companies, engine.settings.companies_file)
 
     grouped: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"active": 0, "degraded": 0, "failing": 0, "jobs_fetched": 0}
@@ -78,7 +79,7 @@ async def get_sources_health(request: Request) -> dict[str, Any]:
 @router.post("/companies")
 async def add_company(company: CompanyConfig, request: Request) -> dict[str, Any]:
     engine: JobHunterEngine = request.app.state.engine
-    companies = load_companies(engine.settings.companies_file)
+    companies = await asyncio.to_thread(load_companies, engine.settings.companies_file)
     companies = [
         c
         for c in companies

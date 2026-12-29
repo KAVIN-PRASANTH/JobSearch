@@ -98,6 +98,26 @@ _EXCLUDED_TRACK_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _WORKDAY_DAYS_AGO_RE = re.compile(r"posted\s+(\d+)\+?\s+days?\s+ago", re.IGNORECASE)
+_DIGIT_RE = re.compile(r"\d")
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.;])\s+")
+_MD_STRIP_RE = re.compile(r"[*_`]+")
+_GLUED_EXP_LABEL_RE = re.compile(
+    r"([a-z\)])(?=(?:experience|required|qualification|position|category)\b)",
+    re.IGNORECASE,
+)
+_WS_COLLAPSE_RE = re.compile(r"\s+")
+_SECTION_HEADER_CANDIDATE_TOKENS = (
+    "qualif",
+    "require",
+    "nice",
+    "good",
+    "bonus",
+    "must",
+    "bring",
+    "looking",
+    "need",
+    "eligib",
+)
 
 
 class JobNormalizer:
@@ -277,55 +297,77 @@ class JobNormalizer:
 
         def _clean_exp_clause(text: str) -> str:
             # Strip markdown markers and split glued section labels like 'DeveloperExperience: 1 to 4'
-            cleaned = re.sub(r"[*_`]+", " ", text)
-            cleaned = re.sub(
-                r"([a-z\)])(?=(?:experience|required|qualification|position|category)\b)",
-                r"\1 ",
-                cleaned,
-                flags=re.IGNORECASE,
-            )
-            return re.sub(r"\s+", " ", cleaned).strip()
+            cleaned = _MD_STRIP_RE.sub(" ", text)
+            cleaned = _GLUED_EXP_LABEL_RE.sub(r"\1 ", cleaned)
+            return _WS_COLLAPSE_RE.sub(" ", cleaned).strip()
+
+        def _update_section_state(low_line: str, cur: bool) -> bool:
+            if any(
+                hdr in low_line
+                for hdr in (
+                    "preferred qualifications",
+                    "nice to have",
+                    "good to have",
+                    "bonus qualifications",
+                )
+            ):
+                return True
+            if any(
+                hdr in low_line
+                for hdr in (
+                    "minimum qualifications",
+                    "basic qualifications",
+                    "required qualifications",
+                    "core requirements",
+                    "key qualifications",
+                    "requirements",
+                    "must have",
+                    "what you'll bring",
+                    "what we're looking for",
+                    "what you need",
+                    "eligibility",
+                    "qualifications",
+                )
+            ):
+                return False
+            return cur
 
         # Scan sentence/clause-by-sentence so preferred clauses don't mask mandatory bounds.
         mand_min_candidates: list[int | float] = []
         if description:
             in_preferred_section = False
             for raw_line in description.splitlines():
-                for clause in re.split(r"(?<=[.;])\s+", raw_line.strip()):
+                stripped_line = raw_line.strip()
+                if not stripped_line:
+                    continue
+                if not _DIGIT_RE.search(stripped_line):
+                    low_raw = _MD_STRIP_RE.sub(" ", stripped_line).lower()
+                    if any(tok in low_raw for tok in _SECTION_HEADER_CANDIDATE_TOKENS):
+                        in_preferred_section = _update_section_state(
+                            _WS_COLLAPSE_RE.sub(" ", low_raw).strip(),
+                            in_preferred_section,
+                        )
+                    continue
+
+                for clause in _CLAUSE_SPLIT_RE.split(stripped_line):
+                    if not clause:
+                        continue
+                    if not _DIGIT_RE.search(clause):
+                        low_c = _MD_STRIP_RE.sub(" ", clause).lower()
+                        if any(tok in low_c for tok in _SECTION_HEADER_CANDIDATE_TOKENS):
+                            in_preferred_section = _update_section_state(
+                                _WS_COLLAPSE_RE.sub(" ", low_c).strip(),
+                                in_preferred_section,
+                            )
+                        continue
                     line = _clean_exp_clause(clause)
                     if not line:
                         continue
                     if _EXCLUDED_TRACK_LINE_RE.search(line):
                         continue
-                    low_line = line.lower()
-                    if any(
-                        hdr in low_line
-                        for hdr in (
-                            "preferred qualifications",
-                            "nice to have",
-                            "good to have",
-                            "bonus qualifications",
-                        )
-                    ):
-                        in_preferred_section = True
-                    elif any(
-                        hdr in low_line
-                        for hdr in (
-                            "minimum qualifications",
-                            "basic qualifications",
-                            "required qualifications",
-                            "core requirements",
-                            "key qualifications",
-                            "requirements",
-                            "must have",
-                            "what you'll bring",
-                            "what we're looking for",
-                            "what you need",
-                            "eligibility",
-                            "qualifications",
-                        )
-                    ):
-                        in_preferred_section = False
+                    in_preferred_section = _update_section_state(
+                        line.lower(), in_preferred_section
+                    )
 
                     if _NON_EXP_CLAUSE_RE.search(line):
                         continue

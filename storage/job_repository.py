@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
+import threading
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from dateutil import parser as dateutil_parser
 from pydantic import ValidationError
 
 from models.evaluation import (
@@ -59,6 +64,8 @@ class JobRepository:
         )
         self.pending_ai_file = pending_ai_file or (base_dir / "pending_ai.jsonl")
         self._cache: dict[Path, tuple[tuple[int, int] | None, Any]] = {}
+        self._summary_lock = threading.Lock()
+        self._jobs_summary_cache: dict[str, Any] | None = None
 
     @staticmethod
     def _file_sig(path: Path) -> tuple[int, int] | None:
@@ -96,16 +103,15 @@ class JobRepository:
         return written
 
     async def rewrite_jobs(self, jobs: list[JobRecord]) -> None:
-        """Atomically replace jobs.jsonl when statuses (e.g. closed) are updated."""
-        import json
+        """Atomically replace jobs.jsonl off the event loop when statuses are updated."""
 
-        self.jobs_file.parent.mkdir(parents=True, exist_ok=True)
-        lines = [
-            json.dumps(j.model_dump(mode="json"), ensure_ascii=False, default=str)
-            + "\n"
-            for j in jobs
-        ]
-        async with self.file_manager._lock_for(self.jobs_file):
+        def _rewrite_sync() -> None:
+            self.jobs_file.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                json.dumps(j.model_dump(mode="json"), ensure_ascii=False, default=str)
+                + "\n"
+                for j in jobs
+            ]
             tmp_path = self.jobs_file.with_name(
                 f"{self.jobs_file.name}.{uuid.uuid4().hex}.tmp"
             )
@@ -121,7 +127,171 @@ class JobRepository:
                         tmp_path.unlink()
                     except OSError:
                         pass
+
+        async with self.file_manager._lock_for(self.jobs_file):
+            await asyncio.to_thread(_rewrite_sync)
         self._invalidate(self.jobs_file)
+        with self._summary_lock:
+            self._jobs_summary_cache = None
+
+    @staticmethod
+    def _parse_first_seen_day(raw_ts: Any, tz: Any) -> str | None:
+        if raw_ts is None:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(raw_ts))
+        except ValueError:
+            try:
+                dt = dateutil_parser.isoparse(str(raw_ts))
+            except (ValueError, TypeError):
+                return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(tz).date().isoformat()
+
+    def get_jobs_overview_stats(self, tz: Any) -> tuple[int, dict[str, int]]:
+        """Return (total_jobs, daily_counts) from jobs.jsonl without retaining descriptions in RAM."""
+        tz_key = str(tz)
+        with self._summary_lock:
+            sig = self._file_sig(self.jobs_file)
+            if sig is None:
+                self._jobs_summary_cache = None
+                return 0, {}
+
+            cached_jobs = self._cache.get(self.jobs_file)
+            if cached_jobs is not None and cached_jobs[0] == sig:
+                daily_from_cache: Counter[str] = Counter()
+                for j in cached_jobs[1]:
+                    daily_from_cache[j.first_seen_at.astimezone(tz).date().isoformat()] += 1
+                result_daily = dict(daily_from_cache)
+                self._jobs_summary_cache = {
+                    "sig": sig,
+                    "size": sig[1],
+                    "tz_key": tz_key,
+                    "total": len(cached_jobs[1]),
+                    "daily": dict(result_daily),
+                    "append_safe": True,
+                }
+                return len(cached_jobs[1]), result_daily
+
+            cache = self._jobs_summary_cache
+            if cache is not None and cache["tz_key"] == tz_key:
+                if cache["sig"] == sig:
+                    return int(cache["total"]), dict(cache["daily"])
+
+                prev_size = int(cache["size"])
+                cur_size = sig[1]
+                if cache.get("append_safe") and 0 < prev_size <= cur_size:
+                    try:
+                        with open(self.jobs_file, "rb") as handle:
+                            handle.seek(prev_size - 1)
+                            prev_last_byte = handle.read(1)
+                            if prev_last_byte == b"\n":
+                                total = int(cache["total"])
+                                daily = Counter(cache["daily"])
+                                for raw_line in handle:
+                                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                                    if not line:
+                                        continue
+                                    try:
+                                        parsed = json.loads(line)
+                                    except json.JSONDecodeError:
+                                        continue
+                                    if not isinstance(parsed, dict) or not parsed.get("job_id"):
+                                        continue
+                                    d_str = self._parse_first_seen_day(
+                                        parsed.get("first_seen_at"), tz
+                                    )
+                                    if d_str is None:
+                                        continue
+                                    total += 1
+                                    daily[d_str] += 1
+                                result_daily = dict(daily)
+                                self._jobs_summary_cache = {
+                                    "sig": self._file_sig(self.jobs_file),
+                                    "size": cur_size,
+                                    "tz_key": tz_key,
+                                    "total": total,
+                                    "daily": dict(result_daily),
+                                    "append_safe": True,
+                                }
+                                return total, result_daily
+                    except OSError:
+                        pass
+
+            total = 0
+            daily = Counter()
+            try:
+                with open(self.jobs_file, "rb") as handle:
+                    for idx, raw_line in enumerate(handle):
+                        line = raw_line.decode("utf-8-sig" if idx == 0 else "utf-8", errors="ignore").strip()
+                        if not line:
+                            continue
+                        try:
+                            parsed = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(parsed, dict) or not parsed.get("job_id"):
+                            continue
+                        d_str = self._parse_first_seen_day(
+                            parsed.get("first_seen_at"), tz
+                        )
+                        if d_str is None:
+                            continue
+                        total += 1
+                        daily[d_str] += 1
+            except OSError as exc:
+                logger.warning("Failed to summarize %s: %s", self.jobs_file, exc)
+                return 0, {}
+
+            result_daily = dict(daily)
+            final_sig = self._file_sig(self.jobs_file)
+            self._jobs_summary_cache = {
+                "sig": final_sig,
+                "size": final_sig[1] if final_sig else 0,
+                "tz_key": tz_key,
+                "total": total,
+                "daily": dict(result_daily),
+                "append_safe": True,
+            }
+            return total, result_daily
+
+    def find_job_by_id(self, job_id: str) -> JobRecord | None:
+        """Find a single JobRecord by job_id without retaining all jobs.jsonl records in RAM."""
+        sig = self._file_sig(self.jobs_file)
+        cached = self._cache.get(self.jobs_file)
+        if cached is not None and cached[0] == sig:
+            for job in reversed(cached[1]):
+                if job.job_id == job_id:
+                    return job
+            return None
+
+        if not self.jobs_file.exists():
+            return None
+        needle = job_id.encode("utf-8")
+        matched: JobRecord | None = None
+        try:
+            with open(self.jobs_file, "rb") as handle:
+                for idx, raw_line in enumerate(handle):
+                    if needle not in raw_line:
+                        continue
+                    line = raw_line.decode(
+                        "utf-8-sig" if idx == 0 else "utf-8", errors="ignore"
+                    ).strip()
+                    if not line:
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, dict) and parsed.get("job_id") == job_id:
+                        try:
+                            matched = JobRecord.model_validate(parsed)
+                        except ValidationError:
+                            continue
+        except OSError as exc:
+            logger.warning("Failed scanning %s for job %s: %s", self.jobs_file, job_id, exc)
+        return matched
 
     def load_relevant_jobs(self) -> list[RelevantJobRecord]:
         """Load rule-filtered job records from relevant_jobs.jsonl with mtime/size caching."""
@@ -217,16 +387,15 @@ class JobRepository:
     async def rewrite_relevant_records(
         self, target_file: Path, records: list[RelevantJobRecord]
     ) -> None:
-        """Atomically rewrite relevant_jobs/abroad_jobs JSONL during cleanup."""
-        import json
+        """Atomically rewrite relevant_jobs/abroad_jobs JSONL off the event loop."""
 
-        target_file.parent.mkdir(parents=True, exist_ok=True)
-        lines = [
-            json.dumps(r.model_dump(mode="json"), ensure_ascii=False, default=str)
-            + "\n"
-            for r in records
-        ]
-        async with self.file_manager._lock_for(target_file):
+        def _rewrite_sync() -> None:
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                json.dumps(r.model_dump(mode="json"), ensure_ascii=False, default=str)
+                + "\n"
+                for r in records
+            ]
             tmp_path = target_file.with_name(
                 f"{target_file.name}.{uuid.uuid4().hex}.tmp"
             )
@@ -242,6 +411,9 @@ class JobRepository:
                         tmp_path.unlink()
                     except OSError:
                         pass
+
+        async with self.file_manager._lock_for(target_file):
+            await asyncio.to_thread(_rewrite_sync)
         self._invalidate(target_file)
 
     async def compact_irrelevant_descriptions(
@@ -252,37 +424,43 @@ class JobRepository:
         reference_time: datetime | None = None,
     ) -> dict[str, int]:
         """Trim oversized descriptions on old rejected jobs while preserving all protected rows."""
-        jobs = self.load_jobs()
+
+        def _prepare_compaction() -> tuple[list[JobRecord], int]:
+            jobs = self.load_jobs()
+            if not jobs:
+                return [], 0
+
+            protected_ids: set[str] = (
+                {r.job.job_id for r in self.load_relevant_jobs()}
+                | {r.job.job_id for r in self.load_undated_new_jobs()}
+                | {r.job.job_id for r in self.load_abroad_jobs()}
+                | set(self.load_evaluations().keys())
+                | set(self.load_applications().keys())
+            )
+            now = reference_time or datetime.now(timezone.utc)
+            if now.tzinfo is None:
+                now = now.replace(tzinfo=timezone.utc)
+            cutoff = now - timedelta(days=max(1, keep_days))
+
+            compacted = 0
+            for job in jobs:
+                if job.job_id in protected_ids:
+                    continue
+                seen_ts = job.last_seen_at or job.first_seen_at
+                if seen_ts.tzinfo is None:
+                    seen_ts = seen_ts.replace(tzinfo=timezone.utc)
+                if seen_ts > cutoff:
+                    continue
+                if len(job.description or "") > max_stub_chars + 20:
+                    job.description = (
+                        job.description[:max_stub_chars].rstrip() + " ... [compacted]"
+                    )
+                    compacted += 1
+            return jobs, compacted
+
+        jobs, compacted = await asyncio.to_thread(_prepare_compaction)
         if not jobs:
             return {"compacted": 0, "total": 0}
-
-        protected_ids: set[str] = (
-            {r.job.job_id for r in self.load_relevant_jobs()}
-            | {r.job.job_id for r in self.load_undated_new_jobs()}
-            | {r.job.job_id for r in self.load_abroad_jobs()}
-            | set(self.load_evaluations().keys())
-            | set(self.load_applications().keys())
-        )
-        now = reference_time or datetime.now(timezone.utc)
-        if now.tzinfo is None:
-            now = now.replace(tzinfo=timezone.utc)
-        cutoff = now - timedelta(days=max(1, keep_days))
-
-        compacted = 0
-        for job in jobs:
-            if job.job_id in protected_ids:
-                continue
-            seen_ts = job.last_seen_at or job.first_seen_at
-            if seen_ts.tzinfo is None:
-                seen_ts = seen_ts.replace(tzinfo=timezone.utc)
-            if seen_ts > cutoff:
-                continue
-            if len(job.description or "") > max_stub_chars + 20:
-                job.description = (
-                    job.description[:max_stub_chars].rstrip() + " ... [compacted]"
-                )
-                compacted += 1
-
         if compacted > 0:
             await self.rewrite_jobs(jobs)
         return {"compacted": compacted, "total": len(jobs)}
@@ -373,16 +551,15 @@ class JobRepository:
         return jobs
 
     async def save_pending_ai(self, jobs: list[JobRecord]) -> None:
-        """Atomically overwrite the pending AI evaluation queue."""
-        import json
+        """Atomically overwrite the pending AI evaluation queue off the event loop."""
 
-        self.pending_ai_file.parent.mkdir(parents=True, exist_ok=True)
-        lines = [
-            json.dumps(j.model_dump(mode="json"), ensure_ascii=False, default=str)
-            + "\n"
-            for j in jobs
-        ]
-        async with self.file_manager._lock_for(self.pending_ai_file):
+        def _write_sync() -> None:
+            self.pending_ai_file.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                json.dumps(j.model_dump(mode="json"), ensure_ascii=False, default=str)
+                + "\n"
+                for j in jobs
+            ]
             tmp_path = self.pending_ai_file.with_name(
                 f"{self.pending_ai_file.name}.{uuid.uuid4().hex}.tmp"
             )
@@ -399,14 +576,19 @@ class JobRepository:
                     except OSError:
                         pass
 
+        async with self.file_manager._lock_for(self.pending_ai_file):
+            await asyncio.to_thread(_write_sync)
+
     def load_seen_index(self) -> dict[str, Any]:
         """Load seen_jobs.json index if available."""
         data = self.file_manager.read_json(self.seen_jobs_file, default={})
         return data if isinstance(data, dict) else {}
 
     async def save_seen_index(self, index_data: dict[str, Any]) -> None:
-        """Persist seen_jobs.json atomically."""
-        await self.file_manager.write_json_atomic(self.seen_jobs_file, index_data)
+        """Persist seen_jobs.json atomically in compact JSON format."""
+        await self.file_manager.write_json_atomic(
+            self.seen_jobs_file, index_data, indent=None
+        )
 
     async def record_failure(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -176,6 +177,9 @@ class AIRequirementsTracker:
         self.file_manager = file_manager
         self.output_file = output_file
         self._jobs_by_id: dict[str, dict[str, Any]] = {}
+        self._synced_once = False
+        self._last_resume_skills: set[str] | None = None
+        self._cached_report: dict[str, Any] | None = None
         self._load_existing()
 
     def _load_existing(self) -> None:
@@ -209,10 +213,16 @@ class AIRequirementsTracker:
             eval_map = {e.job_id: e for e in evaluations}
 
         resume_skills = extract_resume_skill_set(profile)
+        changed = (
+            not self._synced_once
+            or not self.output_file.exists()
+            or resume_skills != self._last_resume_skills
+        )
 
         for job in jobs:
             if not is_ai_engineer_role(job.title):
                 continue
+            changed = True
             corpus = f"{job.title}\n{job.description or ''}"
             asked_skills = extract_ai_skills(corpus)
             # Preserve any extra normalized skills detected on the record itself.
@@ -254,26 +264,46 @@ class AIRequirementsTracker:
 
         # Keep persisted entries strictly focused on Applied AI & Python Developer titles,
         # and recompute missing_from_resume against the latest resume_skills & evaluations.
+        prev_count = len(self._jobs_by_id)
         self._jobs_by_id = {
             jid: entry
             for jid, entry in self._jobs_by_id.items()
             if is_ai_engineer_role(str(entry.get("title") or ""))
         }
+        if len(self._jobs_by_id) != prev_count:
+            changed = True
         for jid, entry in self._jobs_by_id.items():
             corpus = f"{entry.get('title') or ''}\n" + " ".join(entry.get("skills_asked") or [])
             asked = entry.get("skills_asked") or extract_ai_skills(corpus)
             if resume_skills:
-                entry["missing_from_resume"] = [
-                    sk for sk in asked if sk not in resume_skills
-                ]
+                new_missing = [sk for sk in asked if sk not in resume_skills]
+                if new_missing != entry.get("missing_from_resume"):
+                    entry["missing_from_resume"] = new_missing
+                    changed = True
             if jid in eval_map:
                 ev = eval_map[jid]
-                entry["ai_match_score"] = ev.evaluation.match_score
-                entry["ai_missing_skills"] = ev.evaluation.missing_skills
-                entry["ai_reason"] = ev.evaluation.reason
+                if (
+                    entry.get("ai_match_score") != ev.evaluation.match_score
+                    or entry.get("ai_missing_skills") != ev.evaluation.missing_skills
+                    or entry.get("ai_reason") != ev.evaluation.reason
+                ):
+                    entry["ai_match_score"] = ev.evaluation.match_score
+                    entry["ai_missing_skills"] = ev.evaluation.missing_skills
+                    entry["ai_reason"] = ev.evaluation.reason
+                    changed = True
 
-        report = self._build_report(resume_skills=resume_skills)
-        await self.file_manager.write_json_atomic(self.output_file, report)
+        if not changed and self._cached_report is not None:
+            return self._cached_report
+
+        report = await asyncio.to_thread(
+            self._build_report, resume_skills=resume_skills
+        )
+        await self.file_manager.write_json_atomic(
+            self.output_file, report, indent=None
+        )
+        self._synced_once = True
+        self._last_resume_skills = set(resume_skills)
+        self._cached_report = report
         return report
 
     def _build_report(self, *, resume_skills: set[str]) -> dict[str, Any]:

@@ -60,6 +60,8 @@ export default function App() {
   const [selectedJob, setSelectedJob] = useState(null);
   const [busyAction, setBusyAction] = useState("");
   const [banner, setBanner] = useState(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [apiError, setApiError] = useState("");
   const [soundEnabled, setSoundEnabled] = useState(
     () => typeof window === "undefined" || window.localStorage.getItem("jh_sound_enabled") !== "false"
   );
@@ -75,6 +77,9 @@ export default function App() {
   const knownJobIdsRef = useRef(new Set());
   const prevRelevantTotalRef = useRef(null);
   const prevFilterSigRef = useRef("");
+  const loadAbortRef = useRef(null);
+  const inFlightRef = useRef(false);
+  const requestSeqRef = useRef(0);
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
   const soundLevelRef = useRef(soundLevel);
@@ -182,7 +187,18 @@ export default function App() {
 
   const extraDatesKey = extraDates.join(",");
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async ({ skipIfBusy = false } = {}) => {
+    if (skipIfBusy && inFlightRef.current) {
+      return;
+    }
+    if (loadAbortRef.current) {
+      loadAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const reqId = ++requestSeqRef.current;
+    inFlightRef.current = true;
+
     try {
       const filterSig = JSON.stringify([
         region,
@@ -216,9 +232,14 @@ export default function App() {
       if (sourceFilter) params.set("source", sourceFilter);
       if (visitedFilter) params.set("visited", visitedFilter);
 
-      const jobsPromise = fetch(`/api/jobs?${params.toString()}`).then(async (jobsRes) => {
-        if (!jobsRes.ok) return;
+      const jobsPromise = fetch(`/api/jobs?${params.toString()}`, {
+        signal: controller.signal,
+      }).then(async (jobsRes) => {
+        if (!jobsRes.ok) {
+          throw new Error(`Jobs API returned HTTP ${jobsRes.status}`);
+        }
         const jData = await jobsRes.json();
+        if (reqId !== requestSeqRef.current) return;
         const curTotalRel = jData.region_counts?.[region] ?? null;
         const mergedItems = (jData.items || []).map((item) => {
           const optAt = optimisticVisitedRef.current[item.job_id];
@@ -280,31 +301,55 @@ export default function App() {
         if (jData.region_counts) {
           setRegionCounts(jData.region_counts);
         }
-      }).finally(() => {
-        setLoadingPrevDay(false);
       });
 
-      const ovPromise = fetch(`/api/system/overview?region=${encodeURIComponent(region)}`).then(
-        async (ovRes) => {
-          if (ovRes.ok) {
-            setOverview(await ovRes.json());
+      const ovPromise = fetch(`/api/system/overview?region=${encodeURIComponent(region)}`, {
+        signal: controller.signal,
+      }).then(async (ovRes) => {
+        if (!ovRes.ok) {
+          throw new Error(`Overview API returned HTTP ${ovRes.status}`);
+        }
+        const ovData = await ovRes.json();
+        if (reqId !== requestSeqRef.current) return;
+        setOverview(ovData);
+      });
+
+      const srcPromise = fetch("/api/sources", { signal: controller.signal }).then(
+        async (srcRes) => {
+          if (!srcRes.ok) {
+            throw new Error(`Sources API returned HTTP ${srcRes.status}`);
           }
+          const sData = await srcRes.json();
+          if (reqId !== requestSeqRef.current) return;
+          setSources(sData.platforms || []);
         }
       );
 
-      const srcPromise = fetch("/api/sources").then(async (srcRes) => {
-        if (srcRes.ok) {
-          const sData = await srcRes.json();
-          setSources(sData.platforms || []);
-        }
-      });
+      const results = await Promise.allSettled([jobsPromise, ovPromise, srcPromise]);
+      if (reqId !== requestSeqRef.current) return;
 
-      await jobsPromise;
-      await Promise.allSettled([ovPromise, srcPromise]);
+      const failed = results.find(
+        (r) => r.status === "rejected" && r.reason?.name !== "AbortError"
+      );
+      if (failed) {
+        const msg = failed.reason?.message || "Local API request failed";
+        setApiError(msg);
+        setBanner({ type: "error", text: `Failed to connect to local API: ${msg}` });
+      } else {
+        setApiError("");
+        setBanner((prev) => (prev?.type === "error" ? null : prev));
+      }
     } catch (err) {
-      setBanner({ type: "error", text: `Failed to connect to local API: ${err.message}` });
+      if (err?.name !== "AbortError" && reqId === requestSeqRef.current) {
+        setApiError(err.message);
+        setBanner({ type: "error", text: `Failed to connect to local API: ${err.message}` });
+      }
     } finally {
-      setLoadingPrevDay(false);
+      if (reqId === requestSeqRef.current) {
+        inFlightRef.current = false;
+        setInitialLoading(false);
+        setLoadingPrevDay(false);
+      }
     }
   }, [
     region,
@@ -325,8 +370,15 @@ export default function App() {
 
   useEffect(() => {
     loadData();
-    const timer = setInterval(loadData, 30000);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      loadData({ skipIfBusy: true });
+    }, 30000);
+    return () => {
+      clearInterval(timer);
+      if (loadAbortRef.current) {
+        loadAbortRef.current.abort();
+      }
+    };
   }, [loadData]);
 
   useEffect(() => {
@@ -376,6 +428,9 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || "Action failed");
+      }
+      if (data?.status === "running" || data?.status === "paused") {
+        setOverview((prev) => (prev ? { ...prev, status: data.status } : prev));
       }
       setBanner({ type: "success", text: `${label} completed.` });
       await loadData();
@@ -469,6 +524,16 @@ export default function App() {
     ? 0
     : availableDates.filter((d) => !shownDatesSet.has(d) && d <= todayKey).length;
 
+  const systemStatus = overview?.status;
+  const statusBadge =
+    systemStatus === "running"
+      ? { label: "Running", cls: "bg-emerald-500/15 text-emerald-300" }
+      : systemStatus === "paused"
+      ? { label: "Paused", cls: "bg-amber-500/15 text-amber-300" }
+      : apiError
+      ? { label: "Disconnected", cls: "bg-rose-500/15 text-rose-300" }
+      : { label: "Connecting...", cls: "bg-slate-700/60 text-slate-300" };
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <header className="border-b border-slate-800/80 bg-slate-900/70 backdrop-blur">
@@ -481,13 +546,9 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-semibold tracking-tight">Job Hunter Dashboard</h1>
                 <span
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                    overview?.status === "running"
-                      ? "bg-emerald-500/15 text-emerald-300"
-                      : "bg-amber-500/15 text-amber-300"
-                  }`}
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusBadge.cls}`}
                 >
-                  {overview?.status === "running" ? "Running" : "Paused"}
+                  {statusBadge.label}
                 </span>
                 {sseConnected && (
                   <span
@@ -556,14 +617,14 @@ export default function App() {
               >
                 Pause
               </button>
-            ) : (
+            ) : overview?.status === "paused" ? (
               <button
                 onClick={() => runSystemAction("/api/system/resume", "Resume")}
                 className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-sm text-emerald-300 hover:bg-emerald-500/20"
               >
                 Resume
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </header>
@@ -1100,7 +1161,9 @@ export default function App() {
 
           {jobs.length === 0 ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center text-sm text-slate-400">
-              {!dateFilter && extraDates.length === 0
+              {initialLoading
+                ? "Loading matching jobs..."
+                : !dateFilter && extraDates.length === 0
                 ? `No matching jobs discovered today (${todayKey}) for the active filters.${
                     nextPrevDate ? " Click Load Day Before below to inspect previous days." : ""
                   }`

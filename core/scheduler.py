@@ -18,7 +18,10 @@ class JobHunterScheduler:
 
     def __init__(self, engine: JobHunterEngine) -> None:
         self.engine = engine
-        self.scheduler = AsyncIOScheduler(timezone=str(engine.tz))
+        self.scheduler = AsyncIOScheduler(
+            timezone=str(engine.tz),
+            job_defaults={"misfire_grace_time": 30, "coalesce": True},
+        )
         self._started = False
         self._inflight_searches: set[str] = set()
         self._base_intervals: dict[str, int] = {}

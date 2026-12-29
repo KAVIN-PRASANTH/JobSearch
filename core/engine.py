@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+from pydantic import ValidationError
 
 from ai.job_analyzer import JobAnalyzer
 from ai.job_matcher import JobMatcher
@@ -218,6 +219,9 @@ class JobHunterEngine:
         self._paused = False
         self._cycle_lock = asyncio.Lock()
         self._event_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._dedup_cache: (
+            tuple[tuple[int, int] | None, tuple[int, int] | None, Deduplicator] | None
+        ) = None
 
     def subscribe_events(self) -> asyncio.Queue[dict[str, Any]]:
         """Register a listener queue for real-time new-job SSE events."""
@@ -299,6 +303,84 @@ class JobHunterEngine:
             if pdfs:
                 return pdfs[0]
         return None
+
+    async def _acquire_deduplicator(self, *, dry_run: bool) -> Deduplicator:
+        """Load or reuse the in-memory Deduplicator off the asyncio event loop."""
+        seen_sig = self.repository._file_sig(self.repository.seen_jobs_file)
+        jobs_sig = self.repository._file_sig(self.repository.jobs_file)
+        if (
+            not dry_run
+            and self._dedup_cache is not None
+            and self._dedup_cache[0] == seen_sig
+            and self._dedup_cache[1] == jobs_sig
+        ):
+            return self._dedup_cache[2]
+
+        def _build_sync() -> Deduplicator:
+            dedup = Deduplicator(self.repository.load_seen_index())
+            cached_jobs = self.repository._cache.get(self.repository.jobs_file)
+            if cached_jobs is not None and cached_jobs[0] == jobs_sig:
+                dedup.rebuild_from_jobs(cached_jobs[1])
+                return dedup
+
+            if self.repository.jobs_file.exists():
+                tz_key = str(self.tz)
+                total_rows = 0
+                daily_rows: Counter[str] = Counter()
+                with self.repository._summary_lock:
+                    try:
+                        with open(self.repository.jobs_file, "rb") as handle:
+                            for idx, raw_line in enumerate(handle):
+                                line = raw_line.decode(
+                                    "utf-8-sig" if idx == 0 else "utf-8",
+                                    errors="ignore",
+                                ).strip()
+                                if not line:
+                                    continue
+                                try:
+                                    parsed = json.loads(line)
+                                except json.JSONDecodeError:
+                                    continue
+                                if not isinstance(parsed, dict):
+                                    continue
+                                jid = parsed.get("job_id")
+                                if not jid:
+                                    continue
+                                d_str = self.repository._parse_first_seen_day(
+                                    parsed.get("first_seen_at"), self.tz
+                                )
+                                if d_str is not None:
+                                    total_rows += 1
+                                    daily_rows[d_str] += 1
+                                if jid in dedup.records:
+                                    continue
+                                try:
+                                    job = JobRecord.model_validate(parsed)
+                                except ValidationError:
+                                    continue
+                                dedup._index_job(job)
+                        final_sig = self.repository._file_sig(self.repository.jobs_file)
+                        self.repository._jobs_summary_cache = {
+                            "sig": final_sig,
+                            "size": final_sig[1] if final_sig else 0,
+                            "tz_key": tz_key,
+                            "total": total_rows,
+                            "daily": dict(daily_rows),
+                            "append_safe": True,
+                        }
+                    except OSError as exc:
+                        logger.warning(
+                            "Failed streaming %s for dedup rebuild: %s",
+                            self.repository.jobs_file,
+                            exc,
+                        )
+            dedup._preexisting_targets = set(dedup.baselined_targets)
+            return dedup
+
+        dedup = await asyncio.to_thread(_build_sync)
+        if not dry_run:
+            self._dedup_cache = (seen_sig, jobs_sig, dedup)
+        return dedup
 
     def load_candidate_profile(self) -> CandidateProfile | None:
         return self.resume_parser.load_cached_profile(
@@ -391,9 +473,10 @@ class JobHunterEngine:
             preferences = load_preferences(self.settings.preferences_file)
             sources = load_sources(self.settings.sources_file)
 
-            deduplicator = Deduplicator(self.repository.load_seen_index())
-            existing_jobs = self.repository.load_jobs()
-            deduplicator.rebuild_from_jobs(existing_jobs)
+            deduplicator = await self._acquire_deduplicator(dry_run=dry_run)
+            if not dry_run:
+                # Invalidate until cycle completes cleanly and persists seen_jobs.json.
+                self._dedup_cache = None
 
             normalizer = JobNormalizer(timezone_name=self.settings.timezone)
             candidate_profile = (
@@ -581,81 +664,104 @@ class JobHunterEngine:
                 if outcome.not_modified or not outcome.jobs:
                     return
 
-                normalized_batch = [
-                    normalizer.normalize(raw, seen_at=cycle_started)
-                    for raw in outcome.jobs
-                ]
-                dedup_res = deduplicator.process_batch(normalized_batch)
+                def _process_batch_sync() -> tuple[
+                    Any, list[RelevantJobRecord], list[RelevantJobRecord], list[RelevantJobRecord], int, float
+                ]:
+                    normalized_batch = [
+                        normalizer.normalize(raw, seen_at=cycle_started)
+                        for raw in outcome.jobs
+                    ]
+                    dedup_res_local = deduplicator.process_batch(normalized_batch)
+                    batch_rel_local: list[RelevantJobRecord] = []
+                    batch_undated_local: list[RelevantJobRecord] = []
+                    batch_abroad_local: list[RelevantJobRecord] = []
+                    lat_cnt_local = 0
+                    lat_sum_local = 0.0
+
+                    sstat["raw_jobs"] += len(normalized_batch)
+                    sstat["new_unique"] += len(dedup_res_local.new_jobs)
+                    sstat["duplicates_skipped"] += dedup_res_local.duplicates_skipped
+
+                    for job in dedup_res_local.new_jobs:
+                        if job.search_query:
+                            cycle_query_stats[job.search_query]["new_unique"] += 1
+                        if job.posted_at is not None and job.posted_at <= cycle_started:
+                            lat_hours = (
+                                cycle_started - job.posted_at
+                            ).total_seconds() / 3600.0
+                            lat_cnt_local += 1
+                            lat_sum_local += lat_hours
+                            sstat["latency_sample_count"] += 1
+                            sstat["latency_sum_hours"] = round(
+                                sstat["latency_sum_hours"] + lat_hours, 3
+                            )
+
+                        decision = rule_filter.evaluate(job, reference_time=cycle_started)
+                        if decision.passed:
+                            rec = RelevantJobRecord(
+                                job=job,
+                                matched_reasons=decision.reasons,
+                                warnings=decision.warnings,
+                            )
+                            relevant_records.append(rec)
+                            batch_rel_local.append(rec)
+                            sstat["eligible_jobs"] += 1
+                            if job.search_query:
+                                cycle_query_stats[job.search_query]["eligible_jobs"] += 1
+                        elif (
+                            decision.rejected_by == "freshness"
+                            and job.posted_at is None
+                            and job.date_confidence == "baseline_new_id"
+                            and job.source.lower() in _CAREER_PAGE_SOURCES
+                        ):
+                            rec = RelevantJobRecord(
+                                job=job,
+                                matched_reasons=decision.reasons
+                                or ["Passed role, location & experience criteria"],
+                                warnings=[
+                                    *decision.warnings,
+                                    "Undated ATS · Newly discovered ID after baseline",
+                                ],
+                            )
+                            undated_new_records.append(rec)
+                            batch_undated_local.append(rec)
+                            rejection_counts["undated_baseline_new"] += 1
+                        elif decision.rejected_by:
+                            rejection_counts[decision.rejected_by] += 1
+                            if decision.rejected_by == "location":
+                                abroad_dec = abroad_filter.evaluate(
+                                    job, reference_time=cycle_started
+                                )
+                                if abroad_dec.passed:
+                                    rec = RelevantJobRecord(
+                                        job=job,
+                                        matched_reasons=abroad_dec.reasons,
+                                        warnings=abroad_dec.warnings,
+                                    )
+                                    abroad_records.append(rec)
+                                    batch_abroad_local.append(rec)
+                    return (
+                        dedup_res_local,
+                        batch_rel_local,
+                        batch_undated_local,
+                        batch_abroad_local,
+                        lat_cnt_local,
+                        lat_sum_local,
+                    )
+
+                (
+                    dedup_res,
+                    batch_rel,
+                    batch_undated,
+                    batch_abroad,
+                    lat_cnt_local,
+                    lat_sum_local,
+                ) = await asyncio.to_thread(_process_batch_sync)
                 all_new_jobs.extend(dedup_res.new_jobs)
                 duplicates_skipped += dedup_res.duplicates_skipped
                 official_upgrades += dedup_res.official_upgrades
-
-                sstat["raw_jobs"] += len(normalized_batch)
-                sstat["new_unique"] += len(dedup_res.new_jobs)
-                sstat["duplicates_skipped"] += dedup_res.duplicates_skipped
-
-                batch_rel: list[RelevantJobRecord] = []
-                batch_undated: list[RelevantJobRecord] = []
-                batch_abroad: list[RelevantJobRecord] = []
-
-                for job in dedup_res.new_jobs:
-                    if job.search_query:
-                        cycle_query_stats[job.search_query]["new_unique"] += 1
-                    if job.posted_at is not None and job.posted_at <= cycle_started:
-                        lat_hours = (
-                            cycle_started - job.posted_at
-                        ).total_seconds() / 3600.0
-                        global_latency_count += 1
-                        global_latency_sum += lat_hours
-                        sstat["latency_sample_count"] += 1
-                        sstat["latency_sum_hours"] = round(
-                            sstat["latency_sum_hours"] + lat_hours, 3
-                        )
-
-                    decision = rule_filter.evaluate(job, reference_time=cycle_started)
-                    if decision.passed:
-                        rec = RelevantJobRecord(
-                            job=job,
-                            matched_reasons=decision.reasons,
-                            warnings=decision.warnings,
-                        )
-                        relevant_records.append(rec)
-                        batch_rel.append(rec)
-                        sstat["eligible_jobs"] += 1
-                        if job.search_query:
-                            cycle_query_stats[job.search_query]["eligible_jobs"] += 1
-                    elif (
-                        decision.rejected_by == "freshness"
-                        and job.posted_at is None
-                        and job.date_confidence == "baseline_new_id"
-                        and job.source.lower() in _CAREER_PAGE_SOURCES
-                    ):
-                        rec = RelevantJobRecord(
-                            job=job,
-                            matched_reasons=decision.reasons
-                            or ["Passed role, location & experience criteria"],
-                            warnings=[
-                                *decision.warnings,
-                                "Undated ATS · Newly discovered ID after baseline",
-                            ],
-                        )
-                        undated_new_records.append(rec)
-                        batch_undated.append(rec)
-                        rejection_counts["undated_baseline_new"] += 1
-                    elif decision.rejected_by:
-                        rejection_counts[decision.rejected_by] += 1
-                        if decision.rejected_by == "location":
-                            abroad_dec = abroad_filter.evaluate(
-                                job, reference_time=cycle_started
-                            )
-                            if abroad_dec.passed:
-                                rec = RelevantJobRecord(
-                                    job=job,
-                                    matched_reasons=abroad_dec.reasons,
-                                    warnings=abroad_dec.warnings,
-                                )
-                                abroad_records.append(rec)
-                                batch_abroad.append(rec)
+                global_latency_count += lat_cnt_local
+                global_latency_sum += lat_sum_local
 
                 if not dry_run and dedup_res.new_jobs:
                     await self.repository.append_jobs(dedup_res.new_jobs)
@@ -963,50 +1069,57 @@ class JobHunterEngine:
                 profile = candidate_profile or await self.ensure_candidate_profile()
                 if profile is not None:
                     already_done = set(existing_evals.keys()) | set(streamed_evals.keys())
-                    pending_ai = self.repository.load_pending_ai()
-                    india_jobs_map: dict[str, JobRecord] = {}
-                    abroad_jobs_map: dict[str, JobRecord] = {}
-                    for j in pending_ai:
-                        if j.job_id in already_done:
-                            continue
-                        if not effective_strict or rule_filter.evaluate(
-                            j, reference_time=cycle_started
-                        ).passed:
-                            india_jobs_map[j.job_id] = j
-                        elif abroad_filter.evaluate(
-                            j, reference_time=cycle_started
-                        ).passed:
-                            abroad_jobs_map[j.job_id] = j
-                    for existing_rel in self.repository.load_relevant_jobs():
-                        if existing_rel.job.job_id not in already_done:
+
+                    def _prepare_ai_queues() -> tuple[
+                        dict[str, JobRecord], dict[str, JobRecord], list[JobRecord]
+                    ]:
+                        pending_ai = self.repository.load_pending_ai()
+                        ind_map: dict[str, JobRecord] = {}
+                        abr_map: dict[str, JobRecord] = {}
+                        for j in pending_ai:
+                            if j.job_id in already_done:
+                                continue
                             if not effective_strict or rule_filter.evaluate(
-                                existing_rel.job, reference_time=cycle_started
+                                j, reference_time=cycle_started
                             ).passed:
-                                india_jobs_map[existing_rel.job.job_id] = (
-                                    existing_rel.job
-                                )
-                    for existing_abroad in self.repository.load_abroad_jobs():
-                        if existing_abroad.job.job_id not in already_done:
-                            if not effective_strict or abroad_filter.evaluate(
-                                existing_abroad.job, reference_time=cycle_started
+                                ind_map[j.job_id] = j
+                            elif abroad_filter.evaluate(
+                                j, reference_time=cycle_started
                             ).passed:
-                                abroad_jobs_map[existing_abroad.job.job_id] = (
-                                    existing_abroad.job
-                                )
-                    for rec in relevant_records:
-                        if rec.job.job_id not in already_done:
-                            india_jobs_map[rec.job.job_id] = rec.job
-                    for rec in undated_new_records:
-                        if rec.job.job_id not in already_done:
-                            india_jobs_map[rec.job.job_id] = rec.job
-                    abroad_overflow: list[JobRecord] = []
-                    for idx, rec in enumerate(abroad_records):
-                        if rec.job.job_id in india_jobs_map or rec.job.job_id in already_done:
-                            continue
-                        if idx < 40:
-                            abroad_jobs_map[rec.job.job_id] = rec.job
-                        else:
-                            abroad_overflow.append(rec.job)
+                                abr_map[j.job_id] = j
+                        for existing_rel in self.repository.load_relevant_jobs():
+                            if existing_rel.job.job_id not in already_done:
+                                if not effective_strict or rule_filter.evaluate(
+                                    existing_rel.job, reference_time=cycle_started
+                                ).passed:
+                                    ind_map[existing_rel.job.job_id] = existing_rel.job
+                        for existing_abroad in self.repository.load_abroad_jobs():
+                            if existing_abroad.job.job_id not in already_done:
+                                if not effective_strict or abroad_filter.evaluate(
+                                    existing_abroad.job, reference_time=cycle_started
+                                ).passed:
+                                    abr_map[existing_abroad.job.job_id] = (
+                                        existing_abroad.job
+                                    )
+                        for rec in relevant_records:
+                            if rec.job.job_id not in already_done:
+                                ind_map[rec.job.job_id] = rec.job
+                        for rec in undated_new_records:
+                            if rec.job.job_id not in already_done:
+                                ind_map[rec.job.job_id] = rec.job
+                        overflow: list[JobRecord] = []
+                        for idx, rec in enumerate(abroad_records):
+                            if rec.job.job_id in ind_map or rec.job.job_id in already_done:
+                                continue
+                            if idx < 40:
+                                abr_map[rec.job.job_id] = rec.job
+                            else:
+                                overflow.append(rec.job)
+                        return ind_map, abr_map, overflow
+
+                    india_jobs_map, abroad_jobs_map, abroad_overflow = (
+                        await asyncio.to_thread(_prepare_ai_queues)
+                    )
 
                     batch_evaluated_now: list[EvaluatedJobRecord] = []
                     if india_jobs_map:
@@ -1082,7 +1195,18 @@ class JobHunterEngine:
 
             run_metrics = None
             if not dry_run:
-                await self.repository.save_seen_index(deduplicator.export_index())
+                if (
+                    all_new_jobs
+                    or duplicates_skipped > 0
+                    or official_upgrades > 0
+                    or not self.repository.seen_jobs_file.exists()
+                ):
+                    await self.repository.save_seen_index(deduplicator.export_index())
+                self._dedup_cache = (
+                    self.repository._file_sig(self.repository.seen_jobs_file),
+                    self.repository._file_sig(self.repository.jobs_file),
+                    deduplicator,
+                )
                 await self.state_manager.save()
                 await self.ai_requirements_tracker.update(
                     jobs=all_new_jobs,
@@ -1172,10 +1296,6 @@ class JobHunterEngine:
         if not companies:
             return {"promoted": 0, "demoted": 0}
 
-        jobs = self.repository.load_jobs()
-        if not jobs:
-            return {"promoted": 0, "demoted": 0}
-
         target_tokens = (
             "india",
             "bengaluru",
@@ -1195,14 +1315,56 @@ class JobHunterEngine:
             "remote, global",
             "global remote",
         )
-        total_by_company: Counter[str] = Counter()
-        target_by_company: Counter[str] = Counter()
-        for job in jobs:
-            comp_key = job.company.strip().lower()
-            total_by_company[comp_key] += 1
-            loc = (job.location or "").lower()
-            if any(tok in loc for tok in target_tokens):
-                target_by_company[comp_key] += 1
+
+        def _count_company_locations() -> tuple[Counter[str], Counter[str]] | None:
+            sig = self.repository._file_sig(self.repository.jobs_file)
+            cached = self.repository._cache.get(self.repository.jobs_file)
+            tot: Counter[str] = Counter()
+            tgt: Counter[str] = Counter()
+            if cached is not None and cached[0] == sig:
+                if not cached[1]:
+                    return None
+                for job in cached[1]:
+                    comp_key = job.company.strip().lower()
+                    tot[comp_key] += 1
+                    loc = (job.location or "").lower()
+                    if any(tok in loc for tok in target_tokens):
+                        tgt[comp_key] += 1
+                return tot, tgt
+
+            if not self.repository.jobs_file.exists():
+                return None
+            any_rows = False
+            try:
+                with open(self.repository.jobs_file, "rb") as handle:
+                    for idx, raw_line in enumerate(handle):
+                        line = raw_line.decode(
+                            "utf-8-sig" if idx == 0 else "utf-8", errors="ignore"
+                        ).strip()
+                        if not line:
+                            continue
+                        try:
+                            parsed = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(parsed, dict):
+                            continue
+                        comp_val = str(parsed.get("company") or "").strip().lower()
+                        if not comp_val:
+                            continue
+                        any_rows = True
+                        tot[comp_val] += 1
+                        loc = str(parsed.get("location") or "").lower()
+                        if any(tok in loc for tok in target_tokens):
+                            tgt[comp_val] += 1
+            except OSError:
+                return None
+            return (tot, tgt) if any_rows else None
+
+        counts_res = await asyncio.to_thread(_count_company_locations)
+        if not counts_res:
+            return {"promoted": 0, "demoted": 0}
+        total_by_company, target_by_company = counts_res
 
         promoted = 0
         demoted = 0
@@ -1233,7 +1395,7 @@ class JobHunterEngine:
 
     async def run_closed_job_verification(self) -> int:
         """Verify active jobs and mark closed/removed postings."""
-        jobs = self.repository.load_jobs()
+        jobs = await asyncio.to_thread(self.repository.load_jobs)
         if not jobs:
             return 0
         checker = ClosedJobChecker()
@@ -1248,7 +1410,9 @@ class JobHunterEngine:
     async def send_daily_summary(self) -> bool:
         preferences = load_preferences(self.settings.preferences_file)
         sources = load_sources(self.settings.sources_file)
-        evaluations = list(self.repository.load_evaluations().values())
+        evaluations = await asyncio.to_thread(
+            lambda: list(self.repository.load_evaluations().values())
+        )
         notif_mgr = self.build_notification_manager(preferences, sources)
         return await notif_mgr.send_daily_summary(evaluations)
 
@@ -1264,4 +1428,4 @@ class JobHunterEngine:
                 stats["compacted"],
                 stats["total"],
             )
-        return self.create_backup()
+        return await asyncio.to_thread(self.create_backup)

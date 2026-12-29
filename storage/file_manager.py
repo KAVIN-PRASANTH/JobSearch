@@ -37,12 +37,20 @@ class FileManager:
             logger.warning("Failed to read JSON from %s: %s", path, exc)
             return default
 
-    async def write_json_atomic(self, path: Path, data: Any) -> None:
-        """Write JSON atomically using a temporary file and os.replace."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    async def write_json_atomic(
+        self, path: Path, data: Any, *, indent: int | None = 2
+    ) -> None:
+        """Write JSON atomically using a temporary file and os.replace off the event loop."""
 
-        async with self._lock_for(path):
+        def _write_sync() -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if indent is None:
+                payload = json.dumps(
+                    data, ensure_ascii=False, separators=(",", ":"), default=str
+                )
+            else:
+                payload = json.dumps(data, ensure_ascii=False, indent=indent, default=str)
+
             tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
             try:
                 with open(tmp_path, "w", encoding="utf-8") as handle:
@@ -56,6 +64,9 @@ class FileManager:
                         tmp_path.unlink()
                     except OSError:
                         pass
+
+        async with self._lock_for(path):
+            await asyncio.to_thread(_write_sync)
 
     def read_jsonl(self, path: Path) -> list[dict[str, Any]]:
         """Read JSONL records line-by-line, skipping malformed lines."""
@@ -84,18 +95,22 @@ class FileManager:
         return records
 
     async def append_jsonl(self, path: Path, items: list[dict[str, Any]]) -> int:
-        """Append records to a JSONL file under an exclusive async lock."""
+        """Append records to a JSONL file under an exclusive async lock off the event loop."""
         if not items:
             return 0
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lines = [
-            json.dumps(item, ensure_ascii=False, default=str) + "\n" for item in items
-        ]
 
-        async with self._lock_for(path):
+        def _append_sync() -> int:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lines = [
+                json.dumps(item, ensure_ascii=False, default=str) + "\n"
+                for item in items
+            ]
             with open(path, "a", encoding="utf-8") as handle:
                 handle.writelines(lines)
                 handle.flush()
                 os.fsync(handle.fileno())
-        return len(lines)
+            return len(lines)
+
+        async with self._lock_for(path):
+            return await asyncio.to_thread(_append_sync)
 
